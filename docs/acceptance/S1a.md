@@ -5,6 +5,8 @@
 **基线提交：** `6f9ab49`
 **验收级别：** Windows 本机自动测试；使用 `net/http/httptest` 的进程内 loopback 服务和 `mockopenai` 上游。不是真实 Provider、浏览器 UI 或公网验收。
 
+> 2026-11-21 后续说明：本记录保留当时的一次性 admin token 登录行为。当前 standalone 默认已改为 loopback 自动管理会话，并完成侧栏工作台浏览器验收，见 [S1a 本地管理工作台](S1a-local-workbench.md) 与 [决策 008](../../decisions/008-local-admin-auto-session.md)。
+
 ## 已实现能力
 
 - standalone 本地模式使用数据目录中的 SQLite catalog 和 `master.key`，提供 SQLite 目录、凭据加密、不可变 Snapshot 和本机 `local` Key。

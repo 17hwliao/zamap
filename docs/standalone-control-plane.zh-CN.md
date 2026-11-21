@@ -57,6 +57,7 @@ agentmesh --standalone
           --data-dir <dir>
           [--addr 127.0.0.1:18080]
           [--admin-addr 127.0.0.1:18081]
+          [--require-admin-token]
           [--reset-admin-token]
           [--rotate-local-key]
 ```
@@ -67,6 +68,7 @@ agentmesh --standalone
 - `--data-dir` 必填或使用明确的默认 `.agentmesh`；文档和演示使用显式目录。
 - `--addr` 和 `--admin-addr` 在 S1a 都必须是 loopback 地址；`0.0.0.0`、RFC1918 和公网地址一律拒绝。
 - 两个地址不能相同。
+- 默认使用本机自动管理会话，打开管理页不需要输入 admin token；`--require-admin-token` 可恢复显式 Token 验证。
 - `--reset-admin-token` 和 `--rotate-local-key` 是本地维护命令：校验数据目录、执行变更、打印一次性结果后退出，不启动 listener。
 - S1a 不读取 `--providers` 来选择 standalone Provider；如果显式传入，返回 `standalone_flag_conflict`，避免两套配置来源混淆。
 
@@ -78,12 +80,12 @@ agentmesh --standalone
 AgentMesh standalone
 data dir: C:\...\data
 data plane: http://127.0.0.1:18080/v1
-admin: http://127.0.0.1:18081
-admin token: aga_... (shown once; store securely)
+admin app: http://127.0.0.1:18081/
+admin auth: local loopback session (no token by default)
 local key: available once in the admin onboarding page
 ```
 
-管理 token 只打印一次，数据库只保存 SHA-256。原始 `local` Key 不进入日志，由管理页初始化面板在进程存活期间展示一次；如果尚未复制就重启，使用 `--rotate-local-key` 生成新 Key。
+默认模式不打印 admin token：管理 listener 只绑定 loopback，页面通过空 body 的 `POST /admin/session` 自动建立内存 session，并继续要求 CSRF 与 Origin 校验。数据库仍保存 admin token 的 SHA-256，供 `--require-admin-token` 或 `--reset-admin-token` 使用。原始 `local` Key 不进入日志，由管理页初始化面板在进程存活期间展示一次；如果尚未复制就重启，使用 `--rotate-local-key` 生成新 Key。
 
 ### 3.3 生命周期
 
@@ -167,11 +169,13 @@ func AuthenticateWithPrincipalStore(store PrincipalStore, next http.Handler) htt
 
 这样 S1a 不改现有 reservation/billing 的签名，但所有新请求已经有 Principal；S2 再把 Principal 正式传入配额和路由组。
 
-### 4.3 管理员登录
+### 4.3 管理会话
 
 - 管理 token 格式：`aga_` + 32 字节随机数的 base64url。
 - 数据库存 SHA-256，不存明文。
-- `POST /admin/session` 接收 `{ "token": "..." }`，成功后在内存创建 session，返回 CSRF token，并设置：
+- 默认 loopback 模式下，`POST /admin/session` 接受空 JSON 并直接创建本机 session；页面不再显示 Token 输入框。
+- 显式模式 `--require-admin-token` 下，`POST /admin/session` 仍接收 `{ "token": "..." }`，只接受有效 admin token。
+- 成功后 session 保存在内存并返回 CSRF token，同时设置：
 
 ```text
 Set-Cookie: agentmesh_admin_session=<random>;
@@ -180,7 +184,7 @@ Set-Cookie: agentmesh_admin_session=<random>;
 
 - S1a 管理面是 loopback HTTP，因此 cookie 不设 `Secure`；S4 使用 TLS 后再设 `Secure`。
 - session 只存内存，进程重启后全部失效。
-- 登录失败按 IP/进程做小额度速率限制，返回 `admin_rate_limited`。
+- 显式 Token 登录失败按 IP/进程做小额度速率限制，返回 `admin_login_rate_limited`。
 - 所有修改类请求要求：
   - 同源 `Origin`；缺失时只允许无浏览器的本地测试，且必须有 CSRF。
   - `X-CSRF-Token` 与 session 绑定。
@@ -599,13 +603,13 @@ Authorization: Bearer agl_...
 
 ## 11. 管理 API
 
-管理 listener 使用 `/admin` 前缀，返回 JSON 或静态页面。所有变更接口要求 session + CSRF。
+管理 listener 使用 `/admin` 前缀，返回 JSON 或静态工作台。`GET /` 重定向到 `/admin/`；默认本机会话无需手工登录。所有变更接口仍要求 session + CSRF。
 
 ### 11.1 会话
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/admin/session` | admin token 换 session cookie 和 CSRF token |
+| `POST` | `/admin/session` | 默认建立本机 session；显式模式下校验 admin token，返回 CSRF |
 | `DELETE` | `/admin/session` | 注销当前 session |
 | `GET` | `/admin/state` | generation、ready、repair_required、Provider/模型数量、脱敏错误 |
 
@@ -688,12 +692,12 @@ S1b 再增加 `POST /admin/client-keys`、`DELETE /admin/client-keys/{id}`、设
 
 ## 12. 管理页面
 
-S1a 管理页只有四个区域：
+S1a 管理页已改为固定侧栏工作台：
 
-1. **初始化/状态**：管理地址、generation、ready、repair 状态、本机 Key 一次性展示。
+1. **概览**：generation、ready、repair 状态、服务商/模型/Key 数量、本机 Key 一次性展示和开始使用入口。
 2. **服务商**：列表、添加、编辑、启用/禁用、模型探测、极小 chat 测试。
-3. **模型**：发现结果、启用开关、stale 标记、能力和窗口编辑。
-4. **运行状态**：Provider 最近测试、模型数量、最近错误码、数据面/管理面监听地址。
+3. **模型目录**：发现结果、启用开关、stale 标记、能力和窗口编辑。
+4. **路由组、用量、本机资源和接入 Key**：分别管理路由、限流/冷却、本地发现和客户端凭据。
 
 要求：
 
@@ -763,8 +767,8 @@ status, latency_ms, error_code, listener
 ### 15.1 功能闭环
 
 1. 在临时数据目录启动 standalone，不安装 MySQL/Redis。
-2. 终端出现管理地址和一次性 admin token。
-3. 登录管理页，添加一个 OpenAI 兼容 Provider。
+2. 打开终端显示的管理地址；默认模式直接进入工作台，不需要 admin token。
+3. 添加一个 OpenAI 兼容 Provider。
 4. 执行 `/v1/models` 探测成功。
 5. 发现至少一个模型，默认禁用，手工启用。
 6. 管理页一次性显示 `local` Key。
@@ -806,7 +810,7 @@ git diff --check
 - 多设备 Key 管理、局域网监听、TLS、Remote AgentMesh。
 - 公网管理、可信代理、审计外送、备份恢复演练。
 - MySQL/Redis 双 Store。
-- 订阅 OAuth、插件、隐私脱敏、搜索/图片/视频工具。
+- 订阅 OAuth、通用插件运行时、隐私脱敏、搜索/图片/视频工具；S3.5j 后仅存在 Go 原生模型映射和系统提示子集。
 - 自动改写 Claude Code/Codex/OpenCode 配置文件。
 
 ## 17. 实施顺序

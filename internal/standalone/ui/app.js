@@ -9,9 +9,27 @@
     modelsLoaded: false,
     usage: null,
     usageLoaded: false,
+    privacySettings: null,
+    middlewareSettings: null,
+    middlewareLoaded: false,
+    privacyEvents: [],
+    privacyCategories: [],
+    privacyLoaded: false,
     hostAgents: [],
     localSources: [],
     hostLoaded: false,
+    agents: [],
+    agentModels: [],
+    agentDefaultBase: "",
+    agentSelected: "",
+    agentPreviewKey: "",
+    agentBackups: [],
+    agentsLoaded: false,
+    sessions: null,
+    sessionsLoaded: false,
+    library: null,
+    libraryLoaded: false,
+    libraryTargets: [],
     routingGroups: [],
     routingGroupsLoaded: false,
     clientKeys: [],
@@ -20,9 +38,38 @@
     noticeTimer: 0,
     cooldownTimer: 0,
     cooldownItems: [],
+    currentView: "overview",
+    sessionPromise: null,
+    recovering: false,
   };
 
   const ui = {};
+  const pageMeta = {
+    overview: { title: "概览", eyebrow: "Gateway overview" },
+    agents: { title: "Agents", eyebrow: "Local agent config" },
+    sessions: { title: "会话", eyebrow: "Local session index" },
+    library: { title: "资源库", eyebrow: "Shared instructions" },
+    providers: { title: "服务商", eyebrow: "Provider catalog" },
+    models: { title: "模型目录", eyebrow: "Model catalog" },
+    routing: { title: "路由组", eyebrow: "Routing policy" },
+    usage: { title: "用量", eyebrow: "Usage & health" },
+    privacy: { title: "脱敏", eyebrow: "Privacy guard" },
+    middleware: { title: "插件", eyebrow: "Request middleware" },
+    host: { title: "本机资源", eyebrow: "Host discovery" },
+    keys: { title: "接入 Key", eyebrow: "Client access" },
+  };
+  const privacyCategoryLabels = Object.freeze({
+    api_key: "API Key",
+    private_key: "私钥",
+    jwt: "JWT",
+    email: "邮箱",
+    bank_card: "银行卡",
+    cn_id: "身份证",
+    phone: "手机号",
+    ipv4: "公网 IPv4",
+    password: "密码赋值",
+    custom: "自定义词",
+  });
 
   class ApiError extends Error {
     constructor(code, message, status = 0) {
@@ -53,13 +100,14 @@
       globalAlertText: get("global-alert-text"),
       alertDismiss: get("alert-dismiss"),
       globalNotice: get("global-notice"),
-      loginView: get("login-view"),
-      loginForm: get("login-form"),
-      adminToken: get("admin-token"),
-      loginError: get("login-error"),
-      loginSubmit: get("login-submit"),
       consoleView: get("console-view"),
-      logoutButton: get("logout-button"),
+      navItems: Array.from(document.querySelectorAll("#app-nav [data-view]")),
+      sections: Array.from(document.querySelectorAll("#console-view [data-view]")),
+      pageEyebrow: get("page-eyebrow"),
+      pageTitle: get("page-title"),
+      shellReady: get("shell-ready"),
+      sidebarStatus: get("sidebar-status"),
+      sidebarStatusDot: get("sidebar-status-dot"),
       refreshState: get("refresh-state"),
       stateTimestamp: get("state-timestamp"),
       statReady: get("stat-ready"),
@@ -77,6 +125,26 @@
       lastErrorWrap: get("last-error-wrap"),
       lastError: get("last-error"),
       refreshUsage: get("refresh-usage"),
+      refreshSessions: get("refresh-sessions"),
+      sessionSource: get("session-source"),
+      sessionQuery: get("session-query"),
+      sessionSearch: get("session-search"),
+      sessionsStatus: get("sessions-status"),
+      sessionsWarning: get("sessions-warning"),
+      sessionsBody: get("sessions-body"),
+      sessionSources: get("session-sources"),
+      refreshLibrary: get("refresh-library"),
+      libraryForm: get("library-form"),
+      libraryName: get("library-name"),
+      libraryDescription: get("library-description"),
+      libraryContent: get("library-content"),
+      libraryCreate: get("library-create"),
+      libraryStatus: get("library-status"),
+      libraryError: get("library-error"),
+      libraryTargets: get("library-targets"),
+      libraryBody: get("library-body"),
+      libraryDiff: get("library-diff"),
+      libraryBindingsBody: get("library-bindings-body"),
       scanAgents: get("scan-agents"),
       scanLocalModels: get("scan-local-models"),
       hostStatus: get("host-status"),
@@ -96,6 +164,28 @@
       usageDayTokens: get("usage-day-tokens"),
       usageBody: get("usage-body"),
       cooldownsBody: get("cooldowns-body"),
+      refreshPrivacy: get("refresh-privacy"),
+      privacyStatus: get("privacy-status"),
+      privacyForm: get("privacy-form"),
+      privacyEnabled: get("privacy-enabled"),
+      privacyAction: get("privacy-action"),
+      privacyCustomWords: get("privacy-custom-words"),
+      privacyCategories: get("privacy-categories"),
+      privacySave: get("privacy-save"),
+      privacyTestForm: get("privacy-test-form"),
+      privacyTestText: get("privacy-test-text"),
+      privacyTestButton: get("privacy-test-button"),
+      privacyTestSummary: get("privacy-test-summary"),
+      privacyTestOutput: get("privacy-test-output"),
+      privacyEventsBody: get("privacy-events-body"),
+      refreshMiddleware: get("refresh-middleware"),
+      middlewareStatus: get("middleware-status"),
+      middlewareForm: get("middleware-form"),
+      middlewareEnabled: get("middleware-enabled"),
+      middlewarePrompt: get("middleware-prompt"),
+      middlewareMappingsBody: get("middleware-mappings-body"),
+      middlewareAddMapping: get("middleware-add-mapping"),
+      middlewareSave: get("middleware-save"),
       localKeyWrap: get("local-key-wrap"),
       localKeyOnce: get("local-key-once"),
       copyLocalKey: get("copy-local-key"),
@@ -137,14 +227,95 @@
       copyCreatedKey: get("copy-created-key"),
       dismissCreatedKey: get("dismiss-created-key"),
       clientKeysBody: get("client-keys-body"),
+      refreshAgents: get("refresh-agents"),
+      agentsBody: get("agents-body"),
+      agentForm: get("agent-form"),
+      agentFormTitle: get("agent-form-title"),
+      agentFormPath: get("agent-form-path"),
+      agentFormHint: get("agent-form-hint"),
+      agentModel: get("agent-model"),
+      agentBaseURL: get("agent-base-url"),
+      agentAPIKey: get("agent-api-key"),
+      agentPreviewButton: get("agent-preview"),
+      agentApplyButton: get("agent-apply"),
+      agentCancel: get("agent-cancel"),
+      agentPreviewWrap: get("agent-preview-wrap"),
+      agentPreviewPath: get("agent-preview-path"),
+      agentPreviewWarnings: get("agent-preview-warnings"),
+      agentPreviewDiff: get("agent-preview-diff"),
+      agentBackupWrap: get("agent-backup-wrap"),
+      agentBackups: get("agent-backups"),
     });
   }
 
   function bindEvents() {
-    ui.loginForm.addEventListener("submit", handleLogin);
-    ui.adminToken.addEventListener("input", hideLoginError);
-    ui.logoutButton.addEventListener("click", handleLogout);
     ui.alertDismiss.addEventListener("click", hideError);
+    for (const item of ui.navItems) {
+      item.addEventListener("click", () => {
+        navigateTo(item.dataset.view);
+      });
+    }
+    window.addEventListener("hashchange", () => {
+      navigateFromHash(false);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+        return;
+      }
+      const target = event.target;
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable ||
+          ["INPUT", "SELECT", "TEXTAREA"].includes(target.tagName))
+      ) {
+        return;
+      }
+      const index = Number.parseInt(event.key, 10);
+      const item = ui.navItems[index - 1];
+      if (!item) {
+        return;
+      }
+      event.preventDefault();
+      navigateTo(item.dataset.view);
+    });
+
+    ui.refreshAgents.addEventListener("click", () => {
+      void runAction(
+        ui.refreshAgents,
+        async () => {
+          await loadAgents();
+          showNotice("本机 Agent 已重新检测。");
+        },
+        "检测中…",
+      );
+    });
+
+    ui.agentsBody.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-agent-action]");
+      if (!button) {
+        return;
+      }
+      const agent = app.agents.find((item) => item.id === button.dataset.agentId);
+      if (!agent) {
+        return;
+      }
+      if (button.dataset.agentAction === "configure") {
+        openAgentForm(agent);
+      }
+    });
+
+    ui.agentPreviewButton.addEventListener("click", () => {
+      void runAction(ui.agentPreviewButton, previewAgent, "预览中…");
+    });
+
+    ui.agentCancel.addEventListener("click", () => {
+      closeAgentForm();
+    });
+
+    ui.agentForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void runAction(ui.agentApplyButton, applyAgent, "写入中…");
+    });
 
     ui.refreshState.addEventListener("click", () => {
       void runAction(
@@ -166,6 +337,134 @@
         },
         "刷新中…",
       );
+    });
+
+    ui.refreshSessions.addEventListener("click", () => {
+      void runAction(
+        ui.refreshSessions,
+        async () => {
+          await loadSessions({ throwOnError: true });
+          showNotice("本机会话已刷新。");
+        },
+        "扫描中…",
+      );
+    });
+
+    ui.sessionSearch.addEventListener("click", () => {
+      void runAction(
+        ui.sessionSearch,
+        async () => {
+          await loadSessions({ throwOnError: true });
+        },
+        "筛选中…",
+      );
+    });
+
+    ui.sessionSource.addEventListener("change", () => {
+      void loadSessions();
+    });
+
+    ui.sessionQuery.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        void loadSessions();
+      }
+    });
+
+    ui.sessionsBody.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-session-resume]");
+      if (!button) {
+        return;
+      }
+      void copyText(button.dataset.sessionResume || "");
+    });
+
+    ui.refreshLibrary.addEventListener("click", () => {
+      void runAction(
+        ui.refreshLibrary,
+        async () => {
+          await loadLibrary({ throwOnError: true });
+          showNotice("资源库已刷新。");
+        },
+        "刷新中…",
+      );
+    });
+
+    ui.libraryForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void handleLibraryCreate();
+    });
+
+    ui.libraryBody.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-library-action]");
+      if (!button) {
+        return;
+      }
+      const id = button.dataset.libraryId || "";
+      switch (button.dataset.libraryAction) {
+        case "preview":
+          void previewLibraryAsset(id);
+          break;
+        case "apply":
+          void applyLibraryAsset(id, button);
+          break;
+        case "rollback":
+          void rollbackLibraryAsset(id, button);
+          break;
+        case "delete":
+          void deleteLibraryAsset(id, button);
+          break;
+      }
+    });
+
+    ui.refreshPrivacy.addEventListener("click", () => {
+      void runAction(
+        ui.refreshPrivacy,
+        async () => {
+          await loadPrivacy({ throwOnError: true });
+          showNotice("脱敏状态已刷新。");
+        },
+        "刷新中…",
+      );
+    });
+
+    ui.privacyForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void runAction(ui.privacySave, savePrivacy, "保存中…");
+    });
+
+    ui.privacyTestForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void runAction(ui.privacyTestButton, testPrivacy, "检测中…");
+    });
+
+    ui.refreshMiddleware.addEventListener("click", () => {
+      void runAction(
+        ui.refreshMiddleware,
+        async () => {
+          await loadMiddleware({ throwOnError: true });
+          showNotice("插件设置已刷新。");
+        },
+        "刷新中…",
+      );
+    });
+
+    ui.middlewareAddMapping.addEventListener("click", () => {
+      ui.middlewareMappingsBody.append(middlewareMappingRow("", ""));
+    });
+
+    ui.middlewareMappingsBody.addEventListener("click", (event) => {
+      const button = event.target.closest("button[data-middleware-remove]");
+      if (!button) return;
+      button.closest("tr")?.remove();
+      if (ui.middlewareMappingsBody.children.length === 0) {
+        ui.middlewareMappingsBody.append(middlewareMappingRow("", ""));
+      }
+    });
+
+    ui.middlewareForm.addEventListener("submit", (event) => {
+      event.preventDefault();
+      void runAction(ui.middlewareSave, saveMiddleware, "保存中…");
     });
 
     ui.scanAgents.addEventListener("click", () => {
@@ -251,119 +550,108 @@
 
   async function boot() {
     try {
+      await establishSession();
       const payload = await request("/admin/state");
-      if (isObject(payload) && payload.authenticated === false) {
-        showLogin(false);
-        return;
-      }
       applyState(payload);
       enterConsole();
       await loadAllData();
     } catch (error) {
-      const authFailure =
-        error.status === 401 ||
-        (error.status === 403 && String(error.code || "").includes("auth"));
-      showLogin(false);
-      if (!authFailure) {
-        showError(error);
-      }
+      enterConsole();
+      markShellStatus("离线", false, "管理服务不可用");
+      showError(error);
     }
   }
 
-  async function handleLogin(event) {
-    event.preventDefault();
-    hideLoginError();
-    hideError();
-    hideNotice();
-
-    const adminToken = ui.adminToken.value.trim();
-    if (!adminToken) {
-      showLoginError("请输入管理 Token。");
+  async function establishSession() {
+    if (app.csrf) {
       return;
     }
-
-    setButtonBusy(ui.loginSubmit, true, "正在登录…");
-    try {
-      const loginPayload = await request("/admin/session", {
+    if (!app.sessionPromise) {
+      app.sessionPromise = request("/admin/session", {
         method: "POST",
-        body: { token: adminToken },
-      });
-      rememberCsrf(loginPayload);
-
-      let statePayload = inlineState(loginPayload);
-      if (!statePayload) {
-        statePayload = await request("/admin/state");
-      }
-
-      applyState(statePayload);
-      ui.adminToken.value = "";
-      enterConsole();
-      showNotice("登录成功。");
-      await loadAllData();
-    } catch (error) {
-      showLoginError(errorText(error));
-    } finally {
-      setButtonBusy(ui.loginSubmit, false);
+        body: {},
+      })
+        .then((payload) => {
+          rememberCsrf(payload);
+          return payload;
+        })
+        .finally(() => {
+          app.sessionPromise = null;
+        });
     }
-  }
-
-  async function handleLogout() {
-    await runAction(
-      ui.logoutButton,
-      async () => {
-        try {
-          await api("/admin/session", { method: "DELETE" });
-        } catch (error) {
-          if (error.status !== 401) {
-            throw error;
-          }
-        }
-        showLogin(true);
-        hideError();
-        showNotice("已退出登录。");
-      },
-      "正在退出…",
-    );
+    await app.sessionPromise;
   }
 
   function enterConsole() {
-    ui.loginView.hidden = true;
     ui.consoleView.hidden = false;
-    ui.logoutButton.hidden = false;
-    hideLoginError();
-    document.title = "管理控制台 · AgentMesh";
+    navigateFromHash(true);
   }
 
-  function showLogin(focusToken = true, preserveSecrets = false) {
-    app.csrf = "";
-    ui.consoleView.hidden = true;
-    ui.loginView.hidden = false;
-    ui.logoutButton.hidden = true;
-    ui.adminToken.value = "";
-    hideLoginError();
-    hideNotice();
-    stopCooldownTicker();
-    document.title = "AgentMesh 管理控制台";
-
-    if (!preserveSecrets) {
-      dismissLocalKey();
-      dismissCreatedKey();
+  function navigateFromHash(forceOverview = false) {
+    const view = window.location.hash.replace(/^#\/?/, "");
+    if (forceOverview && !pageMeta[view]) {
+      navigateTo("overview", true);
+      return;
     }
+    navigateTo(view || "overview", false);
+  }
 
-    if (focusToken) {
-      window.requestAnimationFrame(() => ui.adminToken.focus());
+  function navigateTo(view, updateHash = true) {
+    const resolved = pageMeta[view] ? view : "overview";
+    const meta = pageMeta[resolved];
+    app.currentView = resolved;
+    if (resolved === "agents" && !app.agentsLoaded) {
+      void loadAgents();
     }
+    if (resolved === "sessions" && !app.sessionsLoaded) {
+      void loadSessions();
+    }
+    if (resolved === "library" && !app.libraryLoaded) {
+      void loadLibrary();
+    }
+    if (resolved === "privacy" && !app.privacyLoaded) {
+      void loadPrivacy();
+    }
+    if (resolved === "middleware" && !app.middlewareLoaded) {
+      void loadMiddleware();
+    }
+    for (const section of ui.sections) {
+      section.hidden = section.dataset.view !== resolved;
+    }
+    for (const item of ui.navItems) {
+      const active = item.dataset.view === resolved;
+      item.classList.toggle("is-active", active);
+      if (active) {
+        item.setAttribute("aria-current", "page");
+      } else {
+        item.removeAttribute("aria-current");
+      }
+    }
+    ui.pageTitle.textContent = meta.title;
+    ui.pageEyebrow.textContent = meta.eyebrow;
+    document.title = `${meta.title} · AgentMesh`;
+    if (updateHash && window.location.hash !== `#${resolved}`) {
+      window.history.replaceState(null, "", `#${resolved}`);
+    }
+  }
+
+  function markShellStatus(label, ready, hint = label) {
+    ui.shellReady.textContent = label;
+    ui.shellReady.dataset.state = ready ? "ready" : "idle";
+    ui.sidebarStatus.textContent = hint;
+    ui.sidebarStatusDot.dataset.state = ready ? "ready" : "idle";
   }
 
   async function loadAllData() {
     await Promise.allSettled([
       loadUsage(),
-      scanHostAgents(),
-      scanLocalModels(),
       loadProviders(),
       loadModels(),
       loadRoutingGroups(),
       loadClientKeys(),
+      loadPrivacy(),
+      loadMiddleware(),
+      loadAgents(),
     ]);
     if (app.usageLoaded) {
       renderUsage();
@@ -371,6 +659,7 @@
     if (app.modelsLoaded) {
       renderModels();
       renderRoutingModelPicker();
+      renderMiddlewareMappingTargets();
     }
     if (app.routingGroupsLoaded) {
       renderRoutingGroups();
@@ -379,10 +668,6 @@
 
   async function loadState() {
     const payload = await request("/admin/state");
-    if (isObject(payload) && payload.authenticated === false) {
-      showLogin(false);
-      throw new ApiError("admin_auth_failed", "管理会话已失效，请重新登录。", 401);
-    }
     applyState(payload);
     return payload;
   }
@@ -455,6 +740,12 @@
       state.counts?.key_count,
       keyCounts.enabled,
       state.local_key ? 1 : null,
+    );
+
+    markShellStatus(
+      ready === true ? "网关运行中" : "等待配置",
+      ready === true,
+      ready === true ? "本机网关已就绪" : "添加服务商并启用模型",
     );
 
     setStat(
@@ -611,6 +902,747 @@
     }
   }
 
+  async function loadAgents(options = {}) {
+    try {
+      const payload = await request("/admin/agents");
+      app.agents = extractList(payload, ["data", "agents"]);
+      app.agentModels = Array.isArray(payload.models) ? payload.models : [];
+      app.agentDefaultBase = payload.default_base_url || "";
+      app.agentsLoaded = true;
+      renderAgents();
+      return true;
+    } catch (error) {
+      app.agents = [];
+      app.agentsLoaded = false;
+      renderTableError(ui.agentsBody, 6, error);
+      if (options.throwOnError) {
+        throw error;
+      }
+      return false;
+    }
+  }
+
+  function renderAgents() {
+    if (app.agents.length === 0) {
+      renderEmpty(ui.agentsBody, 6, "未检测到受支持的 Agent。");
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const agent of app.agents) {
+      const row = document.createElement("tr");
+
+      const nameCell = document.createElement("td");
+      const nameStack = document.createElement("div");
+      nameStack.className = "cell-stack";
+      const name = document.createElement("strong");
+      name.className = "cell-title";
+      name.textContent = agent.name || agent.id;
+      const meta = document.createElement("span");
+      meta.className = "cell-meta";
+      meta.textContent = agent.protocol || agent.id;
+      nameStack.append(name, meta);
+      nameCell.append(nameStack);
+
+      const statusCell = document.createElement("td");
+      const statuses = document.createElement("div");
+      statuses.className = "badge-stack";
+      statuses.append(agent.exists ? badge("已配置") : badge("未配置", true));
+      if (agent.error) {
+        statuses.append(badge(agent.error, true));
+      }
+      statusCell.append(statuses);
+
+      const modelCell = document.createElement("td");
+      modelCell.className = "url-cell";
+      modelCell.textContent = agent.current?.model || "—";
+      if (agent.current?.base_url) {
+        modelCell.append(document.createElement("br"));
+        const base = document.createElement("span");
+        base.className = "cell-meta";
+        base.textContent = agent.current.base_url;
+        modelCell.append(base);
+      }
+
+      const pathCell = document.createElement("td");
+      pathCell.className = "url-cell";
+      pathCell.textContent = agent.config_path || "—";
+      if (agent.config_path) {
+        pathCell.title = agent.config_path;
+      }
+
+      const supportCell = document.createElement("td");
+      const supportStack = document.createElement("div");
+      supportStack.className = "badge-stack";
+      supportStack.append(supportBadge(agent.support));
+      if (Array.isArray(agent.notes) && agent.notes.length > 0) {
+        const note = document.createElement("span");
+        note.className = "cell-meta";
+        note.textContent = agent.notes[0];
+        supportStack.append(note);
+      }
+      supportCell.append(supportStack);
+
+      const actionsCell = document.createElement("td");
+      const actions = document.createElement("div");
+      actions.className = "row-actions";
+      const configure = rowButton("配置", "");
+      configure.dataset.agentAction = "configure";
+      configure.dataset.agentId = agent.id;
+      if (agent.support === "read_only") {
+        configure.disabled = true;
+        configure.title = "协议尚未实现，只能读取现状";
+      }
+      actions.append(configure);
+      actionsCell.append(actions);
+
+      row.append(nameCell, statusCell, modelCell, pathCell, supportCell, actionsCell);
+      fragment.append(row);
+    }
+    ui.agentsBody.replaceChildren(fragment);
+  }
+
+  function supportBadge(support) {
+    if (support === "full") {
+      return badge("可写");
+    }
+    if (support === "partial") {
+      return badge("部分支持", true);
+    }
+    return badge("只读", true);
+  }
+
+  function openAgentForm(agent) {
+    app.agentSelected = agent.id;
+    app.agentPreviewKey = "";
+    ui.agentFormTitle.textContent = `配置 ${agent.name || agent.id}`;
+    ui.agentFormPath.textContent = agent.config_path
+      ? `配置文件：${agent.config_path}`
+      : "尚未找到配置文件，将在默认路径创建。";
+
+    ui.agentModel.replaceChildren();
+    const models = app.agentModels.slice();
+    let current = agent.current?.model || "";
+    if (current.startsWith("agentmesh/")) {
+      current = current.slice("agentmesh/".length);
+    }
+    if (current && !models.includes(current)) {
+      models.unshift(current);
+    }
+    for (const model of models) {
+      const option = document.createElement("option");
+      option.value = model;
+      option.textContent = model;
+      ui.agentModel.append(option);
+    }
+    if (current) {
+      ui.agentModel.value = current;
+    }
+    ui.agentBaseURL.value =
+      app.agentDefaultBase || "http://127.0.0.1:18080";
+    ui.agentAPIKey.value = "";
+
+    const readOnly = agent.support === "read_only";
+    ui.agentPreviewButton.disabled = readOnly;
+    ui.agentApplyButton.disabled = readOnly;
+    const notes = Array.isArray(agent.notes) ? agent.notes : [];
+    ui.agentFormHint.textContent = readOnly
+      ? notes.join(" ") || "当前只支持读取，不支持写入。"
+      : notes.join(" ") || "先预览，再写入。写入前会自动备份原文件。";
+
+    ui.agentPreviewWrap.hidden = true;
+    ui.agentPreviewDiff.textContent = "";
+    ui.agentPreviewWarnings.replaceChildren();
+    ui.agentPreviewWarnings.hidden = true;
+    ui.agentForm.hidden = false;
+    ui.agentBackupWrap.hidden = false;
+    void loadAgentBackups(agent.id);
+    ui.agentForm.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
+
+  function closeAgentForm() {
+    app.agentSelected = "";
+    app.agentPreviewKey = "";
+    app.agentBackups = [];
+    ui.agentForm.hidden = true;
+    ui.agentPreviewWrap.hidden = true;
+    ui.agentBackupWrap.hidden = true;
+    ui.agentPreviewDiff.textContent = "";
+    ui.agentPreviewWarnings.replaceChildren();
+    ui.agentBackups.replaceChildren();
+  }
+
+  function agentTarget() {
+    return {
+      model: ui.agentModel.value,
+      base_url: ui.agentBaseURL.value.trim(),
+      api_key: ui.agentAPIKey.value.trim(),
+    };
+  }
+
+  function agentSignature(target) {
+    return JSON.stringify([target.model, target.base_url, target.api_key]);
+  }
+
+  async function previewAgent() {
+    if (!app.agentSelected) {
+      throw new ApiError("agent_not_selected", "请先选择一个 Agent。");
+    }
+    const target = agentTarget();
+    if (!target.model) {
+      throw new ApiError("agent_model_required", "请选择一个模型。");
+    }
+    const change = await request(
+      `/admin/agents/${encodeURIComponent(app.agentSelected)}/preview`,
+      { method: "POST", body: target },
+    );
+    ui.agentPreviewWrap.hidden = false;
+    ui.agentPreviewPath.textContent = change.changed
+      ? change.path
+      : `${change.path}（已经是目标状态）`;
+    ui.agentPreviewDiff.textContent = change.changed
+      ? change.diff
+      : "配置已经是目标状态，无需写入。";
+    ui.agentPreviewWarnings.replaceChildren();
+    const warnings = Array.isArray(change.warnings) ? change.warnings : [];
+    for (const warning of warnings) {
+      const item = document.createElement("li");
+      item.textContent = warning;
+      ui.agentPreviewWarnings.append(item);
+    }
+    ui.agentPreviewWarnings.hidden = warnings.length === 0;
+    app.agentPreviewKey = agentSignature(target);
+    showNotice("预览已生成，确认后写入。");
+  }
+
+  async function applyAgent() {
+    if (!app.agentSelected) {
+      throw new ApiError("agent_not_selected", "请先选择一个 Agent。");
+    }
+    const target = agentTarget();
+    if (!app.agentPreviewKey || app.agentPreviewKey !== agentSignature(target)) {
+      throw new ApiError("agent_preview_required", "请先预览当前参数，再写入。");
+    }
+    const result = await request(
+      `/admin/agents/${encodeURIComponent(app.agentSelected)}/apply`,
+      { method: "POST", body: { ...target, confirm: true } },
+    );
+    app.agentPreviewKey = "";
+    showNotice(
+      result.changed
+        ? `已写入 ${result.path}，备份 ${result.backup_id}。`
+        : "配置已经是目标状态，无需写入。",
+    );
+    await loadAgents();
+    await loadAgentBackups(app.agentSelected);
+  }
+
+  async function loadAgentBackups(agentId) {
+    if (!agentId) {
+      return;
+    }
+    try {
+      const payload = await request(
+        `/admin/agents/${encodeURIComponent(agentId)}/backups`,
+      );
+      app.agentBackups = extractList(payload, ["data", "backups"]);
+    } catch (error) {
+      app.agentBackups = [];
+      showError(error);
+    }
+    renderAgentBackups(agentId);
+  }
+
+  function renderAgentBackups(agentId) {
+    ui.agentBackups.replaceChildren();
+    if (app.agentBackups.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "hint";
+      empty.textContent = "暂无备份。";
+      ui.agentBackups.append(empty);
+      return;
+    }
+    for (const backup of app.agentBackups) {
+      const row = document.createElement("div");
+      row.className = "agent-backup-row";
+      const meta = document.createElement("div");
+      meta.className = "cell-stack";
+      const title = document.createElement("strong");
+      title.className = "cell-title";
+      title.textContent = backup.existed ? "写入前已有配置" : "写入前文件不存在";
+      const time = document.createElement("span");
+      time.className = "cell-meta";
+      time.textContent = backup.created_at
+        ? new Date(backup.created_at).toLocaleString("zh-CN")
+        : backup.id;
+      meta.append(title, time);
+      const revert = rowButton("回滚", "");
+      revert.addEventListener("click", () => {
+        if (!window.confirm("回滚会用这份备份覆盖当前配置，继续？")) {
+          return;
+        }
+        void runAction(
+          revert,
+          async () => {
+            await request(
+              `/admin/agents/${encodeURIComponent(agentId)}/rollback`,
+              {
+                method: "POST",
+                body: { backup_id: backup.id, confirm: true },
+              },
+            );
+            showNotice("已回滚到所选备份。");
+            await loadAgents();
+            await loadAgentBackups(agentId);
+          },
+          "回滚中…",
+        );
+      });
+      row.append(meta, revert);
+      ui.agentBackups.append(row);
+    }
+  }
+
+  async function loadSessions(options = {}) {
+    const params = new URLSearchParams();
+    const source = ui.sessionSource.value;
+    if (source) {
+      params.set("source", source);
+    }
+    const query = ui.sessionQuery.value.trim();
+    if (query) {
+      params.set("q", query);
+    }
+    params.set("limit", "100");
+    ui.sessionsStatus.textContent = "正在扫描本机会话目录…";
+    try {
+      const payload = await request(`/admin/sessions?${params.toString()}`);
+      app.sessions = isObject(payload) ? payload : {};
+      app.sessionsLoaded = true;
+      renderSessions();
+      return true;
+    } catch (error) {
+      app.sessions = null;
+      app.sessionsLoaded = false;
+      ui.sessionsStatus.textContent = "会话索引读取失败。";
+      ui.sessionsWarning.hidden = false;
+      ui.sessionsWarning.textContent = errorText(error);
+      renderTableError(ui.sessionsBody, 7, error);
+      if (options.throwOnError) {
+        throw error;
+      }
+      return false;
+    }
+  }
+
+  function renderSessions() {
+    const payload = isObject(app.sessions) ? app.sessions : {};
+    const sessions = Array.isArray(payload.sessions) ? payload.sessions : [];
+    const sources = Array.isArray(payload.sources) ? payload.sources : [];
+    ui.sessionsWarning.hidden = true;
+    ui.sessionsWarning.textContent = "";
+
+    const scannedAt = payload.scanned_at ? formatDate(payload.scanned_at) : "刚刚";
+    const warnings = Array.isArray(payload.warnings) ? payload.warnings : [];
+    const limited = warnings.includes("limit_reached");
+    const degraded =
+      payload.partial === true &&
+      (!limited ||
+        warnings.some(
+          (warning) =>
+            warning === "scan_deadline" || String(warning).startsWith("source_partial"),
+        ));
+    const limitText = limited ? ` · 显示前 ${sessions.length} 个` : "";
+    const partialText = degraded ? " · 部分结果（达到时间或数量上限）" : "";
+    ui.sessionsStatus.textContent = `最近扫描 ${scannedAt} · ${sessions.length} 个会话${limitText}${partialText}`;
+
+    const body = document.createDocumentFragment();
+    if (sessions.length === 0) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.className = "empty-cell";
+      cell.colSpan = 7;
+      cell.textContent = "没有找到会话。确认对应 Agent 已在本机运行过，或调整筛选条件。";
+      row.append(cell);
+      body.append(row);
+    }
+    for (const session of sessions) {
+      const row = document.createElement("tr");
+      const title = document.createElement("td");
+      const titleText = document.createElement("strong");
+      titleText.textContent = session.title || "(未命名会话)";
+      title.append(titleText);
+      if (session.model) {
+        const meta = document.createElement("span");
+        meta.className = "cell-meta";
+        meta.textContent = session.model;
+        title.append(meta);
+      }
+      row.append(title, textCell(session.source_label || session.source));
+
+      const project = document.createElement("td");
+      project.className = "session-project";
+      project.textContent = shortenProject(session.project);
+      if (session.project) {
+        project.title = session.project;
+      }
+      row.append(project);
+      row.append(textCell(session.updated_at ? formatDate(session.updated_at) : "—"));
+      row.append(textCell(session.turns ? String(session.turns) : "—"));
+      row.append(
+        textCell(
+          session.tokens_known
+            ? `${countText(session.input_tokens)} / ${countText(session.output_tokens)}`
+            : "—",
+        ),
+      );
+
+      const action = document.createElement("td");
+      if (session.resume_command) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "button button-small";
+        button.dataset.sessionResume = session.resume_command;
+        button.textContent = "复制恢复命令";
+        action.append(button);
+      } else if (session.resume_hint) {
+        const hint = document.createElement("span");
+        hint.className = "cell-meta";
+        hint.textContent = session.resume_hint;
+        action.append(hint);
+      } else {
+        action.textContent = "—";
+      }
+      row.append(action);
+      body.append(row);
+    }
+    ui.sessionsBody.replaceChildren(body);
+
+    const chips = document.createDocumentFragment();
+    for (const source of sources) {
+      const chip = document.createElement("div");
+      chip.className = "session-source";
+      const name = document.createElement("strong");
+      name.textContent = source.label || source.id;
+      const state = document.createElement("span");
+      if (!source.found) {
+        state.textContent = "未检测到本机会话目录";
+      } else if (source.error) {
+        state.textContent = `读取失败：${source.error}`;
+      } else {
+        state.textContent = `${source.sessions || 0} 个会话${source.partial ? " · 部分" : ""}`;
+      }
+      chip.append(name, state);
+      chips.append(chip);
+    }
+    if (sources.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "meta-line";
+      empty.textContent = "没有来源状态。";
+      chips.append(empty);
+    }
+    ui.sessionSources.replaceChildren(chips);
+  }
+
+  async function loadLibrary(options = {}) {
+    try {
+      const payload = await request("/admin/library");
+      app.library = isObject(payload) ? payload : {};
+      app.libraryLoaded = true;
+      ui.libraryError.hidden = true;
+      ui.libraryError.textContent = "";
+      renderLibrary();
+      return true;
+    } catch (error) {
+      app.library = null;
+      app.libraryLoaded = false;
+      ui.libraryStatus.textContent = "资源库读取失败。";
+      ui.libraryError.hidden = false;
+      ui.libraryError.textContent = errorText(error);
+      renderTableError(ui.libraryBody, 6, error);
+      if (options.throwOnError) {
+        throw error;
+      }
+      return false;
+    }
+  }
+
+  function renderLibrary() {
+    const payload = isObject(app.library) ? app.library : {};
+    const assets = Array.isArray(payload.assets) ? payload.assets : [];
+    const bindings = Array.isArray(payload.bindings) ? payload.bindings : [];
+    const targets = Array.isArray(payload.targets) ? payload.targets : [];
+    app.libraryTargets = targets;
+    ui.libraryStatus.textContent = `共 ${assets.length} 个资产 · ${bindings.length} 条应用记录`;
+    renderLibraryTargets(targets);
+    renderLibraryAssets(assets, bindings);
+    renderLibraryBindings(bindings, assets);
+  }
+
+  function renderLibraryTargets(targets) {
+    const previous = new Set(selectedLibraryTargets());
+    const fragment = document.createDocumentFragment();
+    for (const target of targets) {
+      const label = document.createElement("label");
+      label.className = "library-target";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = target.id;
+      input.dataset.libraryTarget = target.id;
+      input.disabled = target.available !== true;
+      input.checked =
+        target.available === true &&
+        (previous.size === 0 ? true : previous.has(target.id));
+      const copy = document.createElement("span");
+      copy.className = "library-target-copy";
+      const name = document.createElement("strong");
+      name.textContent = target.label || target.id;
+      const path = document.createElement("span");
+      path.className = "cell-meta";
+      path.textContent = target.available
+        ? target.path
+        : `${target.path || target.id}（未检测到目录）`;
+      copy.append(name, path);
+      label.append(input, copy);
+      fragment.append(label);
+    }
+    if (targets.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "meta-line";
+      empty.textContent = "没有可用的本机 Agent 目标。";
+      fragment.append(empty);
+    }
+    ui.libraryTargets.replaceChildren(fragment);
+  }
+
+  function selectedLibraryTargets() {
+    return Array.from(
+      ui.libraryTargets.querySelectorAll("input[data-library-target]:checked"),
+    ).map((input) => input.dataset.libraryTarget);
+  }
+
+  function renderLibraryAssets(assets, bindings) {
+    const counts = new Map();
+    for (const binding of bindings) {
+      counts.set(binding.asset_id, (counts.get(binding.asset_id) || 0) + 1);
+    }
+    const fragment = document.createDocumentFragment();
+    if (assets.length === 0) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.className = "empty-cell";
+      cell.colSpan = 6;
+      cell.textContent = "资源库还是空的。先在上方保存一条指令资产。";
+      row.append(cell);
+      fragment.append(row);
+      ui.libraryBody.replaceChildren(fragment);
+      return;
+    }
+    for (const asset of assets) {
+      const row = document.createElement("tr");
+      const name = document.createElement("td");
+      const strong = document.createElement("strong");
+      strong.textContent = asset.name || asset.id;
+      name.append(strong);
+      if (asset.description) {
+        const meta = document.createElement("span");
+        meta.className = "cell-meta";
+        meta.textContent = asset.description;
+        name.append(meta);
+      }
+      row.append(name, textCell(asset.kind === "instruction" ? "指令" : asset.kind));
+
+      const status = document.createElement("td");
+      status.append(badge(asset.enabled ? "启用" : "停用", asset.enabled !== true));
+      row.append(status, textCell(asset.updated_at ? formatDate(asset.updated_at) : "—"));
+      row.append(textCell(String(counts.get(asset.id) || 0)));
+
+      const actions = document.createElement("td");
+      const actionWrap = document.createElement("div");
+      actionWrap.className = "table-actions";
+      for (const [action, label, style] of [
+        ["preview", "预览", "button-quiet"],
+        ["apply", "应用", ""],
+        ["rollback", "回滚", "button-quiet"],
+        ["delete", "删除", "button-danger"],
+      ]) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `button button-small ${style}`.trim();
+        button.dataset.libraryAction = action;
+        button.dataset.libraryId = asset.id;
+        button.textContent = label;
+        actionWrap.append(button);
+      }
+      actions.append(actionWrap);
+      row.append(actions);
+      fragment.append(row);
+    }
+    ui.libraryBody.replaceChildren(fragment);
+  }
+
+  function renderLibraryBindings(bindings, assets) {
+    const names = new Map(assets.map((asset) => [asset.id, asset.name || asset.id]));
+    const labels = new Map(app.libraryTargets.map((target) => [target.id, target.label || target.id]));
+    const fragment = document.createDocumentFragment();
+    if (bindings.length === 0) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.className = "empty-cell";
+      cell.colSpan = 4;
+      cell.textContent = "暂无应用记录。";
+      row.append(cell);
+      fragment.append(row);
+      ui.libraryBindingsBody.replaceChildren(fragment);
+      return;
+    }
+    for (const binding of bindings) {
+      const row = document.createElement("tr");
+      row.append(
+        textCell(names.get(binding.asset_id) || binding.asset_id),
+        textCell(labels.get(binding.agent_id) || binding.agent_id),
+      );
+      const path = document.createElement("td");
+      path.className = "session-project";
+      path.textContent = binding.path;
+      path.title = binding.path;
+      row.append(path, textCell(binding.applied_at ? formatDate(binding.applied_at) : "—"));
+      fragment.append(row);
+    }
+    ui.libraryBindingsBody.replaceChildren(fragment);
+  }
+
+  async function handleLibraryCreate() {
+    await runAction(
+      ui.libraryCreate,
+      async () => {
+        await api("/admin/library", {
+          method: "POST",
+          body: {
+            kind: "instruction",
+            name: ui.libraryName.value.trim(),
+            description: ui.libraryDescription.value.trim(),
+            content: ui.libraryContent.value,
+          },
+        });
+        ui.libraryForm.reset();
+        await loadLibrary({ throwOnError: true });
+        showNotice("指令资产已保存。");
+      },
+      "保存中…",
+    );
+  }
+
+  async function previewLibraryAsset(id) {
+    const agents = selectedLibraryTargets();
+    if (agents.length === 0) {
+      showError(new ApiError("library_target_required", "先勾选至少一个应用目标。"));
+      return;
+    }
+    ui.libraryDiff.textContent = "正在计算差异…";
+    try {
+      const parts = [];
+      for (const agent of agents) {
+        const payload = await api(
+          `/admin/library/${encodeURIComponent(id)}/preview`,
+          { method: "POST", body: { agent } },
+        );
+        const change = isObject(payload?.change) ? payload.change : {};
+        const label =
+          app.libraryTargets.find((target) => target.id === agent)?.label || agent;
+        parts.push(`### ${label}\n${change.diff || "（没有变化）"}`);
+      }
+      ui.libraryDiff.textContent = parts.join("\n\n");
+    } catch (error) {
+      ui.libraryDiff.textContent = errorText(error);
+      showError(error);
+    }
+  }
+
+  async function applyLibraryAsset(id, button) {
+    const agents = selectedLibraryTargets();
+    if (agents.length === 0) {
+      showError(new ApiError("library_target_required", "先勾选至少一个应用目标。"));
+      return;
+    }
+    const asset = (app.library?.assets || []).find((item) => item.id === id);
+    const confirmed = window.confirm(
+      `将把“${asset?.name || id}”写入 ${agents.length} 个 Agent 的全局指令文件。是否继续？`,
+    );
+    if (!confirmed) {
+      return;
+    }
+    await runAction(
+      button,
+      async () => {
+        const payload = await api(
+          `/admin/library/${encodeURIComponent(id)}/apply`,
+          { method: "POST", body: { agents, confirm: true } },
+        );
+        await loadLibrary({ throwOnError: true });
+        const applied = Array.isArray(payload?.results) ? payload.results.length : agents.length;
+        showNotice(`已应用到 ${applied} 个目标。`);
+      },
+      "写入中…",
+    );
+  }
+
+  async function rollbackLibraryAsset(id, button) {
+    const agents = selectedLibraryTargets();
+    if (agents.length === 0) {
+      showError(new ApiError("library_target_required", "先勾选至少一个应用目标。"));
+      return;
+    }
+    if (!window.confirm(`从 ${agents.length} 个目标移除该资产的托管块？`)) {
+      return;
+    }
+    await runAction(
+      button,
+      async () => {
+        try {
+          await api(`/admin/library/${encodeURIComponent(id)}/rollback`, {
+            method: "POST",
+            body: { agents },
+          });
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.code !== "library_block_modified") {
+            throw error;
+          }
+          if (!window.confirm("检测到托管块被手工修改。仍要删除这个块吗？")) {
+            return;
+          }
+          await api(`/admin/library/${encodeURIComponent(id)}/rollback`, {
+            method: "POST",
+            body: { agents, force: true },
+          });
+        }
+        await loadLibrary({ throwOnError: true });
+        ui.libraryDiff.textContent = "回滚完成。再次预览可确认目标文件已恢复。";
+        showNotice("已回滚选中的目标。");
+      },
+      "回滚中…",
+    );
+  }
+
+  async function deleteLibraryAsset(id, button) {
+    if (
+      !window.confirm(
+        "删除资源库条目不会自动回滚已经写入的文件。确定删除吗？",
+      )
+    ) {
+      return;
+    }
+    await runAction(
+      button,
+      async () => {
+        await api(`/admin/library/${encodeURIComponent(id)}`, { method: "DELETE" });
+        await loadLibrary({ throwOnError: true });
+        ui.libraryDiff.textContent = "先勾选目标，再点击某个资产的“预览”。";
+        showNotice("资源库条目已删除。");
+      },
+      "删除中…",
+    );
+  }
+
   async function loadUsage(options = {}) {
     try {
       const payload = await request("/admin/usage");
@@ -629,6 +1661,297 @@
       }
       return false;
     }
+  }
+
+  async function loadPrivacy(options = {}) {
+    try {
+      const payload = await request("/admin/privacy");
+      app.privacySettings = isObject(payload?.settings) ? payload.settings : {};
+      app.privacyEvents = Array.isArray(payload?.events) ? payload.events : [];
+      app.privacyCategories = Array.isArray(payload?.available_categories)
+        ? payload.available_categories
+        : [];
+      app.privacyLoaded = true;
+      renderPrivacy();
+      return true;
+    } catch (error) {
+      app.privacySettings = null;
+      app.privacyEvents = [];
+      app.privacyLoaded = false;
+      ui.privacyStatus.textContent = `脱敏状态读取失败：${errorText(error)}`;
+      renderTableError(ui.privacyEventsBody, 5, error);
+      if (options.throwOnError) {
+        throw error;
+      }
+      return false;
+    }
+  }
+
+  function renderPrivacy() {
+    const settings = isObject(app.privacySettings) ? app.privacySettings : {};
+    const categories = Array.isArray(settings.categories)
+      ? settings.categories
+      : [];
+    const available = app.privacyCategories.length > 0
+      ? app.privacyCategories
+      : Object.keys(privacyCategoryLabels);
+
+    ui.privacyEnabled.checked = readBoolean(settings.enabled) === true;
+    ui.privacyAction.value =
+      settings.action === "block" ? "block" : "mask";
+    ui.privacyCustomWords.value = Array.isArray(settings.custom_words)
+      ? settings.custom_words.join("\n")
+      : "";
+
+    const selected = new Set(categories);
+    const fragment = document.createDocumentFragment();
+    for (const category of available) {
+      const label = document.createElement("label");
+      label.className = "privacy-category";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = category;
+      input.dataset.privacyCategory = category;
+      input.checked = selected.has(category);
+      const text = document.createElement("span");
+      text.textContent = privacyCategoryLabel(category);
+      label.append(input, text);
+      fragment.append(label);
+    }
+    ui.privacyCategories.replaceChildren(fragment);
+
+    const enabled = readBoolean(settings.enabled) === true;
+    const action = settings.action === "block" ? "拒绝请求" : "替换后转发";
+    ui.privacyStatus.textContent = enabled
+      ? `已启用 · ${action} · ${categories.length} 个检测类别`
+      : "脱敏已关闭；请求会原样转发。";
+    renderPrivacyEvents();
+  }
+
+  function privacyCategoryLabel(category) {
+    return privacyCategoryLabels[category] || category;
+  }
+
+  function renderPrivacyEvents() {
+    if (!Array.isArray(app.privacyEvents) || app.privacyEvents.length === 0) {
+      renderEmpty(ui.privacyEventsBody, 5, "暂无命中记录。");
+      return;
+    }
+    const fragment = document.createDocumentFragment();
+    for (const event of app.privacyEvents) {
+      const row = document.createElement("tr");
+
+      const timeCell = document.createElement("td");
+      timeCell.className = "cell-meta";
+      timeCell.textContent = event.at ? formatDate(event.at) : "—";
+
+      const keyCell = document.createElement("td");
+      keyCell.className = "cell-meta";
+      keyCell.textContent = event.key_id || "—";
+
+      const actionCell = document.createElement("td");
+      actionCell.append(
+        event.action === "block"
+          ? badge("已阻止")
+          : badge("已替换", true),
+      );
+
+      const categoriesCell = document.createElement("td");
+      categoriesCell.textContent =
+        Array.isArray(event.categories) && event.categories.length > 0
+          ? event.categories.map(privacyCategoryLabel).join(" · ")
+          : "—";
+
+      const matchesCell = document.createElement("td");
+      matchesCell.textContent = String(event.matches ?? 0);
+
+      row.append(timeCell, keyCell, actionCell, categoriesCell, matchesCell);
+      fragment.append(row);
+    }
+    ui.privacyEventsBody.replaceChildren(fragment);
+  }
+
+  async function loadMiddleware(options = {}) {
+    try {
+      const payload = await request("/admin/middleware");
+      app.middlewareSettings = isObject(payload?.settings) ? payload.settings : {};
+      app.middlewareLoaded = true;
+      renderMiddleware();
+      return true;
+    } catch (error) {
+      app.middlewareSettings = null;
+      app.middlewareLoaded = false;
+      ui.middlewareStatus.textContent = `插件状态读取失败：${errorText(error)}`;
+      return false;
+    }
+  }
+
+  function middlewareMappings(value) {
+    return isObject(value) ? value : {};
+  }
+
+  function middlewareMappingRow(source = "", target = "") {
+    const row = document.createElement("tr");
+    const sourceInput = document.createElement("input");
+    sourceInput.className = "middleware-source";
+    sourceInput.value = source;
+    sourceInput.placeholder = "old-model";
+    sourceInput.setAttribute("aria-label", "原模型");
+    const targetInput = document.createElement("input");
+    targetInput.className = "middleware-target";
+    targetInput.value = target;
+    targetInput.placeholder = "mock/mock-small";
+    targetInput.setAttribute("aria-label", "目标模型");
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "button button-small";
+    remove.dataset.middlewareRemove = "";
+    remove.textContent = "删除";
+    row.append(cellNode(sourceInput), cellNode(targetInput), cellNode(remove));
+    return row;
+  }
+
+  function cellNode(node) {
+    const cell = document.createElement("td");
+    cell.append(node);
+    return cell;
+  }
+
+  function renderMiddleware() {
+    const settings = isObject(app.middlewareSettings) ? app.middlewareSettings : {};
+    ui.middlewareEnabled.checked = readBoolean(settings.enabled) === true;
+    ui.middlewarePrompt.value = typeof settings.system_prompt === "string"
+      ? settings.system_prompt
+      : "";
+    renderMiddlewareMappings(middlewareMappings(settings.model_mappings));
+    ui.middlewareStatus.textContent = readBoolean(settings.enabled) === true
+      ? `已启用 · ${Object.keys(middlewareMappings(settings.model_mappings)).length} 条映射`
+      : "插件已关闭；请求会原样进入路由。";
+  }
+
+  function renderMiddlewareMappings(mappings) {
+    const rows = Object.entries(mappings)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([source, target]) => middlewareMappingRow(source, String(target)));
+    if (rows.length === 0) {
+      rows.push(middlewareMappingRow());
+    }
+    ui.middlewareMappingsBody.replaceChildren(...rows);
+  }
+
+  function renderMiddlewareMappingTargets() {
+    for (const target of ui.middlewareMappingsBody.querySelectorAll(".middleware-target")) {
+      target.setAttribute("list", "middleware-target-list");
+    }
+    let list = document.getElementById("middleware-target-list");
+    if (!list) {
+      list = document.createElement("datalist");
+      list.id = "middleware-target-list";
+      document.body.append(list);
+    }
+    const fragment = document.createDocumentFragment();
+    for (const modelValue of app.models) {
+      const model = modelView(modelValue);
+      if (!model.enabled) continue;
+      const option = document.createElement("option");
+      option.value = model.publicId;
+      fragment.append(option);
+    }
+    list.replaceChildren(fragment);
+  }
+
+  function collectMiddlewareMappings() {
+    const mappings = {};
+    const seen = new Set();
+    for (const row of ui.middlewareMappingsBody.querySelectorAll("tr")) {
+      const source = row.querySelector(".middleware-source")?.value.trim();
+      const target = row.querySelector(".middleware-target")?.value.trim();
+      if (!source && !target) continue;
+      if (!source || !target) {
+        throw new ApiError("middleware_mapping_empty", "模型映射的原模型和目标都必须填写。");
+      }
+      if (seen.has(source)) {
+        throw new ApiError("middleware_mapping_duplicate", "同一个原模型只能有一条映射。");
+      }
+      seen.add(source);
+      mappings[source] = target;
+    }
+    return mappings;
+  }
+
+  async function saveMiddleware() {
+    const payload = await api("/admin/middleware", {
+      method: "PUT",
+      body: {
+        enabled: ui.middlewareEnabled.checked,
+        model_mappings: collectMiddlewareMappings(),
+        system_prompt: ui.middlewarePrompt.value,
+      },
+    });
+    app.middlewareSettings = isObject(payload?.settings) ? payload.settings : {};
+    app.middlewareLoaded = true;
+    renderMiddleware();
+    showNotice(ui.middlewareEnabled.checked ? "插件设置已保存，新请求立即生效。" : "插件已关闭，新请求不改写。");
+  }
+
+  async function savePrivacy() {
+    const categories = Array.from(
+      ui.privacyCategories.querySelectorAll(
+        "input[data-privacy-category]:checked",
+      ),
+      (input) => input.dataset.privacyCategory,
+    );
+    const customWords = ui.privacyCustomWords.value
+      .split(/\r?\n/)
+      .map((word) => word.trim())
+      .filter((word) => word.length > 0);
+    const payload = await api("/admin/privacy", {
+      method: "PUT",
+      body: {
+        enabled: ui.privacyEnabled.checked,
+        action: ui.privacyAction.value,
+        categories,
+        custom_words: customWords,
+      },
+    });
+    app.privacySettings = isObject(payload?.settings) ? payload.settings : {};
+    app.privacyLoaded = true;
+    renderPrivacy();
+    showNotice(
+      ui.privacyEnabled.checked
+        ? "脱敏设置已保存，新请求立即生效。"
+        : "脱敏已关闭，新请求会原样转发。",
+    );
+  }
+
+  async function testPrivacy() {
+    const text = ui.privacyTestText.value;
+    if (!text) {
+      throw new ApiError("privacy_test_text_required", "请先输入待检测文本。");
+    }
+    const result = await api("/admin/privacy/test", {
+      method: "POST",
+      body: { text },
+    });
+    const matches = Number(result?.matches) || 0;
+    const categories = Array.isArray(result?.categories)
+      ? result.categories.map(privacyCategoryLabel)
+      : [];
+    ui.privacyTestOutput.textContent =
+      typeof result?.masked === "string" ? result.masked : "";
+    ui.privacyTestOutput.hidden = false;
+    if (matches === 0) {
+      ui.privacyTestSummary.textContent = "未检测到匹配。";
+      return;
+    }
+    const action =
+      result.enabled === false
+        ? "当前未启用；预览仍显示可能命中的内容"
+        : result.action === "block"
+          ? "启用后该请求会被拒绝"
+          : "启用后该请求会替换后转发";
+    ui.privacyTestSummary.textContent =
+      `检测到 ${matches} 处：${categories.join("、")} · ${action}`;
   }
 
   async function scanHostAgents() {
@@ -2033,8 +3356,14 @@
 
     if (!response.ok) {
       const error = apiErrorFromResponse(data, response.status);
-      if (response.status === 401 && path !== "/admin/session") {
-        expireSession();
+      if (
+        response.status === 401 &&
+        path !== "/admin/session" &&
+        !options.retried
+      ) {
+        app.csrf = "";
+        await establishSession();
+        return request(path, { ...options, retried: true });
       }
       throw error;
     }
@@ -2078,20 +3407,34 @@
       return app.csrf;
     }
 
-    const payload = await request("/admin/state");
-    rememberCsrf(payload);
+    await establishSession();
     if (!app.csrf) {
       throw new ApiError(
         "admin_csrf_missing",
-        "管理服务未返回 CSRF Token，请刷新页面后重新登录。",
+        "管理服务未返回 CSRF Token，请刷新页面后重试。",
       );
     }
     return app.csrf;
   }
 
   function expireSession() {
-    if (ui.consoleView && !ui.consoleView.hidden) {
-      showLogin(false, true);
+    app.csrf = "";
+    if (ui.consoleView && !ui.consoleView.hidden && !app.recovering) {
+      void recoverSession();
+    }
+  }
+
+  async function recoverSession() {
+    app.recovering = true;
+    try {
+      await establishSession();
+      await loadState();
+      await loadAllData();
+    } catch (error) {
+      markShellStatus("离线", false, "管理会话不可用");
+      showError(error);
+    } finally {
+      app.recovering = false;
     }
   }
 
@@ -2351,6 +3694,21 @@
     const cell = document.createElement("td");
     cell.textContent = isMissing(text) ? "—" : String(text);
     return cell;
+  }
+
+  function shortenProject(value) {
+    const project = typeof value === "string" ? value.trim() : "";
+    if (!project) {
+      return "—";
+    }
+    if (project.length <= 28) {
+      return project;
+    }
+    const parts = project.split(/[\\/]+/).filter(Boolean);
+    if (parts.length <= 1) {
+      return project;
+    }
+    return `…\\${parts.slice(-2).join("\\")}`;
   }
 
   function codeCell(text) {
@@ -2948,16 +4306,6 @@
     window.clearTimeout(app.noticeTimer);
     ui.globalNotice.hidden = true;
     ui.globalNotice.textContent = "";
-  }
-
-  function showLoginError(message) {
-    ui.loginError.textContent = message;
-    ui.loginError.hidden = false;
-  }
-
-  function hideLoginError() {
-    ui.loginError.hidden = true;
-    ui.loginError.textContent = "";
   }
 
   function errorText(error) {

@@ -16,17 +16,44 @@ import (
 func (a *App) DataHandler() http.Handler {
 	server := gateway.NewWithTenantRouting(a.resolver, a.manager)
 	authenticated := server.AuthenticatedHandler(a.authenticate)
+	privacyAuthenticated := server.AuthenticatedHandler(func(next http.Handler) http.Handler {
+		return a.authenticate(a.middlewareGuard(a.privacyGuard(next)))
+	})
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", a.handleHealth)
 	mux.HandleFunc("/readyz", a.handleReady)
-	mux.Handle("/v1/chat/completions", authenticated)
+	mux.Handle("/v1/chat/completions", privacyAuthenticated)
 	mux.Handle("/v1/models", authenticated)
 	mux.Handle("/v1/models/", authenticated)
+	mux.Handle("/v1/messages", a.anthropicCompat(privacyAuthenticated))
+	mux.Handle("/v1/messages/count_tokens", a.authenticate(http.HandlerFunc(a.handleCountTokens)))
 	a.registerExtendedDataRoutes(mux)
+	mux.HandleFunc("/", a.handleLanding)
 	if a.limiter == nil {
 		a.limiter = newDataLimiter()
 	}
 	return a.dataGuard(mux)
+}
+
+func (a *App) handleLanding(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
+	if loopbackRequest(r) && a.adminURL != "" {
+		http.Redirect(w, r, a.adminURL+"/admin/", http.StatusFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"service": "AgentMesh Gateway",
+		"status":  "ok",
+		"api":     "/v1",
+		"health":  "/healthz",
+	})
 }
 
 func (a *App) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -58,13 +85,18 @@ func (a *App) handleReady(w http.ResponseWriter, r *http.Request) {
 
 func (a *App) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		raw := strings.TrimSpace(r.Header.Get("Authorization"))
-		parts := strings.Fields(raw)
-		if len(parts) != 2 || parts[0] != "Bearer" || len(parts[1]) < 8 {
+		credential := ""
+		if parts := strings.Fields(strings.TrimSpace(r.Header.Get("Authorization"))); len(parts) == 2 && parts[0] == "Bearer" {
+			credential = parts[1]
+		} else {
+			// Anthropic clients send ANTHROPIC_API_KEY through x-api-key.
+			credential = strings.TrimSpace(r.Header.Get("x-api-key"))
+		}
+		if len(credential) < 8 {
 			writeError(w, http.StatusUnauthorized, "auth_failed")
 			return
 		}
-		key, ok := a.manager.authenticate(parts[1][:8], hashBytes(parts[1]))
+		key, ok := a.manager.authenticate(credential[:8], hashBytes(credential))
 		if !ok {
 			writeError(w, http.StatusUnauthorized, "auth_failed")
 			return

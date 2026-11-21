@@ -4,31 +4,112 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#11120f">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
   <title>AgentMesh 管理控制台</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
   <script src="./app.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
 
-  <header class="site-header">
-    <div class="site-header-inner">
-      <div class="brand" aria-label="AgentMesh 管理控制台">
+  <div class="app-shell">
+    <aside class="app-sidebar" aria-label="AgentMesh 导航">
+      <div class="brand" aria-label="AgentMesh">
         <span class="brand-mark" aria-hidden="true">AM</span>
         <span class="brand-copy">
           <span class="brand-name">AgentMesh</span>
-          <span class="brand-subtitle">独立控制面</span>
+          <span class="brand-subtitle">Local Gateway</span>
         </span>
       </div>
-      <div class="session-actions">
-        <span class="session-label">本机管理会话</span>
-        <button id="logout-button" class="button button-quiet button-small" type="button" hidden>退出登录</button>
-      </div>
-    </div>
-  </header>
 
-  <main id="main" class="page">
+      <div class="sidebar-section">
+        <p class="sidebar-label">Workspace</p>
+        <nav id="app-nav" class="sidebar-nav" aria-label="主导航">
+          <button class="nav-item" type="button" data-view="overview">
+            <span class="nav-icon" aria-hidden="true">◎</span>
+            <span class="nav-text">概览</span>
+            <kbd>1</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="agents">
+            <span class="nav-icon" aria-hidden="true">◆</span>
+            <span class="nav-text">Agents</span>
+            <kbd>2</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="sessions">
+            <span class="nav-icon" aria-hidden="true">◷</span>
+            <span class="nav-text">会话</span>
+            <kbd>3</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="library">
+            <span class="nav-icon" aria-hidden="true">▤</span>
+            <span class="nav-text">资源库</span>
+            <kbd>4</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="providers">
+            <span class="nav-icon" aria-hidden="true">＋</span>
+            <span class="nav-text">服务商</span>
+            <kbd>5</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="models">
+            <span class="nav-icon" aria-hidden="true">◇</span>
+            <span class="nav-text">模型目录</span>
+            <kbd>6</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="routing">
+            <span class="nav-icon" aria-hidden="true">⌁</span>
+            <span class="nav-text">路由组</span>
+            <kbd>7</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="usage">
+            <span class="nav-icon" aria-hidden="true">▥</span>
+            <span class="nav-text">用量</span>
+            <kbd>8</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="privacy">
+            <span class="nav-icon" aria-hidden="true">◈</span>
+            <span class="nav-text">脱敏</span>
+            <kbd>9</kbd>
+          </button>
+          <button class="nav-item" type="button" data-view="middleware">
+            <span class="nav-icon" aria-hidden="true">⚙</span>
+            <span class="nav-text">插件</span>
+          </button>
+          <button class="nav-item" type="button" data-view="host">
+            <span class="nav-icon" aria-hidden="true">⌂</span>
+            <span class="nav-text">本机资源</span>
+          </button>
+          <button class="nav-item" type="button" data-view="keys">
+            <span class="nav-icon" aria-hidden="true">⚿</span>
+            <span class="nav-text">接入 Key</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-health">
+          <span id="sidebar-status-dot" class="status-dot" aria-hidden="true"></span>
+          <span id="sidebar-status">正在连接</span>
+        </div>
+        <p>127.0.0.1 · 本机模式</p>
+      </div>
+    </aside>
+
+    <div class="app-workspace">
+      <header class="appbar">
+        <div class="appbar-title">
+          <p id="page-eyebrow">Gateway overview</p>
+          <h1 id="page-title">概览</h1>
+        </div>
+        <div class="appbar-meta" aria-live="polite">
+          <span id="shell-ready" class="status-pill">正在连接</span>
+          <span class="appbar-address">127.0.0.1:18080</span>
+        </div>
+      </header>
+
+      <main id="main" class="page">
     <div id="global-alert" class="alert" role="alert" hidden>
       <div class="alert-copy">
         <span class="alert-label">错误</span>
@@ -38,32 +119,8 @@
     </div>
     <div id="global-notice" class="notice" role="status" hidden></div>
 
-    <section id="login-view" class="login-layout" aria-labelledby="login-heading">
-      <div class="login-intro">
-        <p class="section-kicker">Administration</p>
-        <h1 id="login-heading">登录独立控制面</h1>
-        <p class="lede">管理本机服务商、模型目录与客户端 Key。管理 Token 仅用于换取当前浏览器的短期会话。</p>
-        <ul class="feature-list">
-          <li><span class="feature-index">01</span><span>配置 OpenAI 兼容服务商并发现模型。</span></li>
-          <li><span class="feature-index">02</span><span>逐项控制模型启用状态与能力标记。</span></li>
-          <li><span class="feature-index">03</span><span>创建和撤销客户端 Key，明文只显示一次。</span></li>
-        </ul>
-      </div>
-      <form id="login-form" class="panel login-card" autocomplete="off">
-        <h2>管理登录</h2>
-        <p class="hint">Token 不会写入浏览器存储，也不会出现在地址栏。</p>
-        <label class="field" for="admin-token">
-          <span>管理 Token</span>
-          <input id="admin-token" name="token" type="password" required autocomplete="off" spellcheck="false" aria-describedby="login-token-hint">
-        </label>
-        <p id="login-token-hint" class="hint">请使用启动时输出的管理凭据。</p>
-        <p id="login-error" class="form-error" role="alert" hidden></p>
-        <button id="login-submit" class="button button-primary button-block" type="submit">登录</button>
-      </form>
-    </section>
-
     <div id="console-view" hidden>
-      <section id="status-section" class="section" aria-labelledby="status-heading">
+      <section id="status-section" class="section app-section" data-view="overview" aria-labelledby="status-heading">
         <div class="section-heading">
           <div>
             <p class="section-kicker">Overview</p>
@@ -100,6 +157,24 @@
           </div>
         </dl>
 
+        <div class="quick-start" aria-label="开始使用">
+          <a class="quick-card" href="#providers">
+            <span class="quick-index">01</span>
+            <strong>连接一个服务商</strong>
+            <span>添加 OpenAI 兼容地址、Key，并测试模型发现。</span>
+          </a>
+          <a class="quick-card" href="#models">
+            <span class="quick-index">02</span>
+            <strong>启用模型</strong>
+            <span>发现结果默认禁用，确认后再进入路由目录。</span>
+          </a>
+          <a class="quick-card" href="#keys">
+            <span class="quick-index">03</span>
+            <strong>创建接入 Key</strong>
+            <span>为 OpenCode、脚本或其他设备发放独立凭据。</span>
+          </a>
+        </div>
+
         <div id="last-error-wrap" class="state-extra" hidden>
           <h3>最近错误</h3>
           <pre id="last-error" class="result-output"></pre>
@@ -121,7 +196,285 @@
         </div>
       </section>
 
-      <section id="usage-section" class="section" aria-labelledby="usage-heading">
+      <section id="middleware-section" class="section app-section" data-view="middleware" aria-labelledby="middleware-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">Plugins</p>
+            <h2 id="middleware-heading">插件中间件</h2>
+            <p class="section-description">进程内改写请求：先把模型映射到可用目录项，再注入系统提示，最后交给脱敏、配额和路由。默认关闭，保存后热生效。</p>
+          </div>
+          <button id="refresh-middleware" class="button button-small" type="button">刷新插件</button>
+        </div>
+
+        <p id="middleware-status" class="meta-line" aria-live="polite">正在加载插件设置。</p>
+
+        <form id="middleware-form" class="panel inset-panel" autocomplete="off">
+          <div class="form-grid">
+            <label class="field span-3" for="middleware-enabled">
+              <span>启用状态</span>
+              <span class="check-label">
+                <input id="middleware-enabled" name="enabled" class="toggle" type="checkbox">
+                启用请求改写
+              </span>
+            </label>
+            <label class="field span-9" for="middleware-prompt">
+              <span>系统提示 <span class="optional">最多 8192 字节</span></span>
+              <textarea id="middleware-prompt" rows="5" maxlength="8192" spellcheck="false" placeholder="示例：请用中文简洁回答，不要输出内部主机名。"></textarea>
+            </label>
+            <fieldset class="field span-12">
+              <legend>模型映射</legend>
+              <div class="table-shell">
+                <table>
+                  <caption class="sr-only">模型映射规则</caption>
+                  <thead><tr><th scope="col">原模型</th><th scope="col">目标模型</th><th scope="col">操作</th></tr></thead>
+                  <tbody id="middleware-mappings-body"></tbody>
+                </table>
+              </div>
+              <div class="form-actions">
+                <button id="middleware-add-mapping" class="button button-small" type="button">添加映射</button>
+                <p class="hint">目标必须已存在且启用；Anthropic 和 Responses 同样生效。</p>
+              </div>
+            </fieldset>
+          </div>
+          <div class="form-actions">
+            <button id="middleware-save" class="button button-primary" type="submit">保存插件设置</button>
+            <p class="hint">只保存映射与提示内容，不记录聊天正文。</p>
+          </div>
+        </form>
+      </section>
+
+      <section id="agents-section" class="section app-section" data-view="agents" aria-labelledby="agents-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">Local agents</p>
+            <h2 id="agents-heading">本机 Agent</h2>
+            <p class="section-description">读取 Codex、Claude Code、Gemini CLI、OpenCode 的现有配置，选择网关模型后预览差异，确认后原子写入，可随时回滚。</p>
+          </div>
+          <button id="refresh-agents" class="button button-small" type="button">重新检测</button>
+        </div>
+
+        <div class="table-shell">
+          <table>
+            <caption class="sr-only">本机 Agent 配置</caption>
+            <thead>
+              <tr>
+                <th scope="col">Agent</th>
+                <th scope="col">状态</th>
+                <th scope="col">当前模型</th>
+                <th scope="col">配置路径</th>
+                <th scope="col">支持</th>
+                <th scope="col" class="actions-column">操作</th>
+              </tr>
+            </thead>
+            <tbody id="agents-body">
+              <tr><td colspan="6" class="empty-cell">正在检测本机 Agent。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <form id="agent-form" class="panel inset-panel" autocomplete="off" hidden>
+          <h3 id="agent-form-title">配置 Agent</h3>
+          <p id="agent-form-path" class="hint"></p>
+          <div class="form-grid">
+            <label class="field span-6" for="agent-model">
+              <span>模型</span>
+              <select id="agent-model" required></select>
+            </label>
+            <label class="field span-6" for="agent-base-url">
+              <span>网关地址</span>
+              <input id="agent-base-url" name="base_url" type="text" required spellcheck="false" placeholder="http://127.0.0.1:18080">
+            </label>
+            <label class="field span-12" for="agent-api-key">
+              <span>客户端 Key <span class="optional">可先留空</span></span>
+              <input id="agent-api-key" name="api_key" type="password" autocomplete="off" spellcheck="false" placeholder="在「接入 Key」页面创建后粘贴">
+            </label>
+          </div>
+          <div class="form-actions">
+            <button id="agent-preview" class="button" type="button">预览差异</button>
+            <button id="agent-apply" class="button button-primary" type="submit">写入配置</button>
+            <button id="agent-cancel" class="button" type="button">取消</button>
+            <p id="agent-form-hint" class="hint">先预览，再写入。写入前会自动备份原文件。</p>
+          </div>
+        </form>
+
+        <div id="agent-preview-wrap" class="panel inset-panel" hidden>
+          <div class="section-heading">
+            <div>
+              <p class="section-kicker">Preview</p>
+              <h3>差异预览</h3>
+              <p id="agent-preview-path" class="hint"></p>
+            </div>
+          </div>
+          <ul id="agent-preview-warnings" class="agent-warnings" hidden></ul>
+          <pre id="agent-preview-diff" class="agent-diff"></pre>
+        </div>
+
+        <div id="agent-backup-wrap" class="panel inset-panel" hidden>
+          <div class="section-heading">
+            <div>
+              <p class="section-kicker">Backups</p>
+              <h3>备份与回滚</h3>
+              <p class="hint">每次写入前保存原文件；回滚会恢复当时的内容。</p>
+            </div>
+          </div>
+          <div id="agent-backups" class="agent-backups"></div>
+        </div>
+      </section>
+
+      <section id="sessions-section" class="section app-section" data-view="sessions" aria-labelledby="sessions-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">Sessions</p>
+            <h2 id="sessions-heading">本机会话</h2>
+            <p class="section-description">只读索引 Codex、Claude Code、Gemini CLI 与 OpenCode 已经写在本机的会话元数据。AgentMesh 不复制、不保存对话正文；标题只用于本页展示。</p>
+          </div>
+          <button id="refresh-sessions" class="button button-small" type="button">刷新会话</button>
+        </div>
+
+        <div class="form-grid session-filters">
+          <label class="field span-4" for="session-source">
+            <span>来源</span>
+            <select id="session-source">
+              <option value="">全部来源</option>
+              <option value="codex">Codex</option>
+              <option value="claude-code">Claude Code</option>
+              <option value="gemini-cli">Gemini CLI</option>
+              <option value="opencode">OpenCode</option>
+            </select>
+          </label>
+          <label class="field span-6" for="session-query">
+            <span>搜索标题、项目或模型</span>
+            <input id="session-query" type="search" autocomplete="off" placeholder="例如：登录、agentmesh、gpt" />
+          </label>
+          <div class="field span-2">
+            <span aria-hidden="true">&nbsp;</span>
+            <button id="session-search" class="button button-small" type="button">筛选</button>
+          </div>
+        </div>
+
+        <p id="sessions-status" class="meta-line" aria-live="polite">尚未加载会话。</p>
+        <p id="sessions-warning" class="form-error" role="alert" hidden></p>
+
+        <div class="table-shell">
+          <table>
+            <caption class="sr-only">本机会话索引</caption>
+            <thead>
+              <tr>
+                <th scope="col">标题</th>
+                <th scope="col">来源</th>
+                <th scope="col">项目</th>
+                <th scope="col">更新时间</th>
+                <th scope="col">轮次</th>
+                <th scope="col">Token</th>
+                <th scope="col">恢复</th>
+              </tr>
+            </thead>
+            <tbody id="sessions-body">
+              <tr><td colspan="7" class="empty-cell">正在加载会话。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="subsection-heading">
+          <h3>来源状态</h3>
+          <p class="section-description">只扫描各 Agent 自己的会话目录；符号链接、目录联接和超出上限的文件会被跳过。</p>
+        </div>
+        <div id="session-sources" class="session-sources">
+          <p class="meta-line">尚未扫描。</p>
+        </div>
+      </section>
+
+      <section id="library-section" class="section app-section" data-view="library" aria-labelledby="library-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">Library</p>
+            <h2 id="library-heading">资源库</h2>
+            <p class="section-description">把共享指令保存一次，再写入各 Agent 的全局指令文件。每次写入都带托管标记，回滚只删除 AgentMesh 自己写入的块。</p>
+          </div>
+          <button id="refresh-library" class="button button-small" type="button">刷新资源库</button>
+        </div>
+
+        <div class="library-grid">
+          <div class="panel">
+            <h3>新建指令资产</h3>
+            <form id="library-form" class="form-grid">
+              <label class="field span-6" for="library-name">
+                <span>名称</span>
+                <input id="library-name" type="text" maxlength="80" required placeholder="例如：团队回答规范" />
+              </label>
+              <label class="field span-6" for="library-description">
+                <span>说明（可选）</span>
+                <input id="library-description" type="text" maxlength="300" placeholder="一句话说明用途" />
+              </label>
+              <label class="field span-12" for="library-content">
+                <span>指令内容</span>
+                <textarea id="library-content" rows="6" maxlength="65536" required placeholder="始终使用简体中文回答。&#10;不要编造命令输出。"></textarea>
+              </label>
+              <div class="field span-12">
+                <span aria-hidden="true">&nbsp;</span>
+                <button id="library-create" class="button button-small" type="submit">保存到资源库</button>
+              </div>
+            </form>
+          </div>
+          <div class="panel">
+            <h3>应用目标</h3>
+            <p class="section-description">勾选要写入的 Agent 全局指令文件。预览只计算差异，不写盘。</p>
+            <div id="library-targets" class="library-targets">
+              <p class="meta-line">正在读取本机目标。</p>
+            </div>
+          </div>
+        </div>
+
+        <p id="library-status" class="meta-line" aria-live="polite">尚未加载资源库。</p>
+        <p id="library-error" class="form-error" role="alert" hidden></p>
+
+        <div class="table-shell">
+          <table>
+            <caption class="sr-only">指令资产</caption>
+            <thead>
+              <tr>
+                <th scope="col">名称</th>
+                <th scope="col">类型</th>
+                <th scope="col">状态</th>
+                <th scope="col">更新时间</th>
+                <th scope="col">已应用</th>
+                <th scope="col">操作</th>
+              </tr>
+            </thead>
+            <tbody id="library-body">
+              <tr><td colspan="6" class="empty-cell">正在加载资源库。</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="subsection-heading">
+          <h3>差异预览</h3>
+          <p class="section-description">应用到多个目标时会依次显示每个文件的差异。</p>
+        </div>
+        <pre id="library-diff" class="library-diff">先勾选目标，再点击某个资产的“预览”。</pre>
+
+        <div class="subsection-heading">
+          <h3>应用记录</h3>
+        </div>
+        <div class="table-shell">
+          <table>
+            <caption class="sr-only">资源库应用记录</caption>
+            <thead>
+              <tr>
+                <th scope="col">资产</th>
+                <th scope="col">Agent</th>
+                <th scope="col">文件</th>
+                <th scope="col">应用时间</th>
+              </tr>
+            </thead>
+            <tbody id="library-bindings-body">
+              <tr><td colspan="4" class="empty-cell">暂无应用记录。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="usage-section" class="section app-section" data-view="usage" aria-labelledby="usage-heading" hidden>
         <div class="section-heading">
           <div>
             <p class="section-kicker">Usage</p>
@@ -168,7 +521,7 @@
               </tr>
             </thead>
             <tbody id="usage-body">
-              <tr><td colspan="6" class="empty-cell">登录后加载用量。</td></tr>
+              <tr><td colspan="6" class="empty-cell">正在加载用量。</td></tr>
             </tbody>
           </table>
         </div>
@@ -196,7 +549,101 @@
         </div>
       </section>
 
-      <section id="host-section" class="section" aria-labelledby="host-heading">
+      <section id="privacy-section" class="section app-section" data-view="privacy" aria-labelledby="privacy-heading" hidden>
+        <div class="section-heading">
+          <div>
+            <p class="section-kicker">Privacy</p>
+            <h2 id="privacy-heading">脱敏</h2>
+            <p class="section-description">在请求离开本机前把敏感文本替换为一次性占位符，收到上游响应后只在本地还原。默认关闭；阻止模式不会转发命中请求。</p>
+          </div>
+          <button id="refresh-privacy" class="button button-small" type="button">刷新脱敏状态</button>
+        </div>
+
+        <p id="privacy-status" class="meta-line" aria-live="polite">正在加载脱敏设置。</p>
+
+        <form id="privacy-form" class="panel inset-panel" autocomplete="off">
+          <div class="form-grid">
+            <label class="field span-3" for="privacy-enabled">
+              <span>启用状态</span>
+              <span class="check-label">
+                <input id="privacy-enabled" name="enabled" class="toggle" type="checkbox">
+                启用请求脱敏
+              </span>
+            </label>
+            <label class="field span-3" for="privacy-action">
+              <span>命中后动作</span>
+              <select id="privacy-action" name="action">
+                <option value="mask" selected>替换后转发</option>
+                <option value="block">拒绝请求</option>
+              </select>
+            </label>
+            <label class="field span-6" for="privacy-custom-words">
+              <span>自定义敏感词 <span class="optional">每行一个</span></span>
+              <textarea id="privacy-custom-words" name="custom_words" rows="4" maxlength="8192" spellcheck="false" placeholder="项目代号&#10;内部客户名"></textarea>
+            </label>
+            <fieldset class="field span-12 privacy-categories-field">
+              <legend>检测类别</legend>
+              <div id="privacy-categories" class="privacy-categories">
+                <p class="hint">正在加载类别。</p>
+              </div>
+            </fieldset>
+          </div>
+          <div class="form-actions">
+            <button id="privacy-save" class="button button-primary" type="submit">保存脱敏设置</button>
+            <p class="hint">只记录命中类别与次数，不保存原文、占位符或上游 Key。</p>
+          </div>
+        </form>
+
+        <div class="section-grid privacy-grid">
+          <form id="privacy-test-form" class="panel inset-panel" autocomplete="off">
+            <h3>试一试</h3>
+            <p class="hint">预览只在本机执行，不会调用任何服务商。</p>
+            <label class="field" for="privacy-test-text">
+              <span>待检测文本</span>
+              <textarea id="privacy-test-text" rows="6" maxlength="65536" spellcheck="false" placeholder="例如：联系 alice@example.com，卡号 4111 1111 1111 1111"></textarea>
+            </label>
+            <div class="form-actions">
+              <button id="privacy-test-button" class="button" type="submit">检测</button>
+              <p id="privacy-test-summary" class="hint">尚未检测。</p>
+            </div>
+            <pre id="privacy-test-output" class="result-output" hidden></pre>
+          </form>
+
+          <aside class="panel inset-panel privacy-notes" aria-labelledby="privacy-notes-heading">
+            <h3 id="privacy-notes-heading">边界</h3>
+            <ul class="privacy-note-list">
+              <li>当前使用规则与自定义词，不下载本地小模型。</li>
+              <li>只处理文本内容字段，不主动采集系统剪贴板或浏览器凭据。</li>
+              <li>流式响应按事件还原，跨分片的占位符不会外泄。</li>
+              <li>默认关闭；启用后新请求立即生效，无需重启。</li>
+            </ul>
+          </aside>
+        </div>
+
+        <div class="subsection-heading">
+          <h3>最近命中</h3>
+          <p class="section-description">不记录原文，只保留 Key、动作、类别和命中次数。</p>
+        </div>
+        <div class="table-shell">
+          <table>
+            <caption class="sr-only">脱敏命中事件</caption>
+            <thead>
+              <tr>
+                <th scope="col">时间</th>
+                <th scope="col">Key</th>
+                <th scope="col">动作</th>
+                <th scope="col">类别</th>
+                <th scope="col">命中</th>
+              </tr>
+            </thead>
+            <tbody id="privacy-events-body">
+              <tr><td colspan="5" class="empty-cell">暂无命中记录。</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section id="host-section" class="section app-section" data-view="host" aria-labelledby="host-heading" hidden>
         <div class="section-heading">
           <div>
             <p class="section-kicker">Host discovery</p>
@@ -285,7 +732,7 @@
         </form>
       </section>
 
-      <section id="providers-section" class="section" aria-labelledby="providers-heading">
+      <section id="providers-section" class="section app-section" data-view="providers" aria-labelledby="providers-heading" hidden>
         <div class="section-heading">
           <div>
             <p class="section-kicker">Providers</p>
@@ -365,13 +812,13 @@
               </tr>
             </thead>
             <tbody id="providers-body">
-              <tr><td colspan="5" class="empty-cell">登录后加载服务商。</td></tr>
+              <tr><td colspan="5" class="empty-cell">正在加载服务商。</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <section id="models-section" class="section" aria-labelledby="models-heading">
+      <section id="models-section" class="section app-section" data-view="models" aria-labelledby="models-heading" hidden>
         <div class="section-heading">
           <div>
             <p class="section-kicker">Catalog</p>
@@ -395,13 +842,13 @@
               </tr>
             </thead>
             <tbody id="models-body">
-              <tr><td colspan="6" class="empty-cell">登录后加载模型。</td></tr>
+              <tr><td colspan="6" class="empty-cell">正在加载模型。</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <section id="routing-section" class="section" aria-labelledby="routing-heading">
+      <section id="routing-section" class="section app-section" data-view="routing" aria-labelledby="routing-heading" hidden>
         <div class="section-heading">
           <div>
             <p class="section-kicker">Routing</p>
@@ -479,13 +926,13 @@
               </tr>
             </thead>
             <tbody id="routing-groups-body">
-              <tr><td colspan="5" class="empty-cell">登录后加载路由组。</td></tr>
+              <tr><td colspan="5" class="empty-cell">正在加载路由组。</td></tr>
             </tbody>
           </table>
         </div>
       </section>
 
-      <section id="keys-section" class="section" aria-labelledby="keys-heading">
+      <section id="keys-section" class="section app-section" data-view="keys" aria-labelledby="keys-heading" hidden>
         <div class="section-heading">
           <div>
             <p class="section-kicker">Access</p>
@@ -554,7 +1001,7 @@
               </tr>
             </thead>
             <tbody id="client-keys-body">
-              <tr><td colspan="6" class="empty-cell">登录后加载客户端 Key。</td></tr>
+              <tr><td colspan="6" class="empty-cell">正在加载客户端 Key。</td></tr>
             </tbody>
           </table>
         </div>
@@ -564,10 +1011,8 @@
     <noscript>
       <p class="noscript">此管理页需要启用 JavaScript。</p>
     </noscript>
-  </main>
-
-  <footer class="site-footer">
-    <p>仅通过本机或受信网络访问。管理会话保存在当前浏览器 Cookie 中。</p>
-  </footer>
+      </main>
+    </div>
+  </div>
 </body>
 </html>

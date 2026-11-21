@@ -1,6 +1,6 @@
 # AgentMesh 中转控制面路线图
 
-**状态：** 设计基线与本地阶段验收（2026-11-19）。S1a、S1b、S2、S2.5 已具备本地实现和自动测试；S3/S4 完成本地 loopback + httptest TLS 模拟验收，但均未构成真实局域网、公网或生产发布。S3.5a 的只读扫描和 Ollama/LM Studio 模型目录已通过 [Windows 自动验收](acceptance/S3.5a.md)。
+**状态：** 设计基线与本地阶段验收（2026-11-21）。S1a、S1b、S2、S2.5 已具备本地实现和自动测试；S3/S4 完成本地 loopback + httptest TLS 模拟验收，但均未构成真实局域网、公网或生产发布。S3.5a 的只读扫描和 Ollama/LM Studio 模型目录已通过 [Windows 自动验收](acceptance/S3.5a.md)。S3.5f 已实现 OpenCode、Claude Code、Codex 的配置读取/预览/写入/回滚，并挂载 Anthropic `/v1/messages`；Gemini CLI 仍只读，见 [S3.5f](acceptance/S3.5f-agent-adapters.md)。S3.5g 已实现默认关闭的请求脱敏、阻止模式、跨 SSE 事件恢复和工作台页面，见 [S3.5g](acceptance/S3.5g-privacy-masking.md)。S3.5h 已实现只读本机会话索引、恢复命令和工作台“会话”页，见 [S3.5h](acceptance/S3.5h-sessions.md)。S3.5i 已实现 instruction 资源库、托管块写入和运行回滚，见 [S3.5i](acceptance/S3.5i-library-instructions.md)。S3.5j 已实现 Go 原生请求中间件的模型映射与系统提示子集，见 [S3.5j](acceptance/S3.5j-plugins-middleware.md)。[magpie 功能对照](magpie-feature-parity.zh-CN.md) 记录 MCP、插件 Provider 等仍未完成的能力。
 **分支：** `codex/local-host-privacy`（承接 `feat/standalone-control-plane` 的本地工作）
 **Git 基线：** `master` / `6f9ab49`
 **阶段验收：** [S0](acceptance/S0.md)、[S1a](acceptance/S1a.md)、[S1b](acceptance/S1b.md)、[S2](acceptance/S2.md)、[S2.5](acceptance/S2.5.md)、[S3](acceptance/S3.md)、[S4 本地模拟](acceptance/S4-local-simulation.md)；统一命令见 [复验入口](acceptance/README.md)。
@@ -89,7 +89,7 @@ Reserve → 调用上游 → Settle / Release
 - 不复制 magpie 的代码、UI 或资源文件。
 - 不做几十个 Agent 配置文件的自动改写。
 - 不做订阅 OAuth 账号池、Cookie 复用或绕过服务商条款的能力。
-- 不做插件中间件、隐私脱敏、搜索/图片/视频工具。
+- S1a 不做插件中间件、隐私脱敏、搜索/图片/视频工具；S3.5j 只实现 Go 原生 `onRequest` 子集，不引入外部插件运行时。
 - 不在 S1a 堆 Provider 预设；先支持通用 OpenAI 兼容端点。
 
 ## 4. 目标架构
@@ -140,7 +140,7 @@ Reserve → 调用上游 → Settle / Release
 | S2 策略与路由 | 1.5–2 周 | 每 Key 限额、白名单、CIDR、上下文窗口、`Reserve → Settle`、路由组、fallback | 多 Provider 自动切换，限额不超卖 | 多副本共享 |
 | S2.5 Responses | 约 1 周 | 最小 Responses 状态机、流式、function tools | Codex 只读工具往返 | 服务端会话、完整 Codex 功能 |
 | S3 局域网 | 约 1 周 | LAN 绑定、设备 Key、Remote AgentMesh、可选 TLS、二维码/mDNS | 台式机服务，笔记本/手机接入 | 高可用、多副本 SQLite |
-| S3.5 本机资源 | 分阶段 | S3.5a 只读扫描和本地模型目录；后续再拆配置、隐私、订阅和真实 LAN | 本机 Agent 与本地模型可见、可导入 | 不在 S3.5a 做订阅、自动改写、隐私或公网 |
+| S3.5 本机资源 | 分阶段 | S3.5a 只读扫描和本地模型目录；S3.5f 配置预览/写入/回滚与 Anthropic Messages；S3.5g 请求脱敏与跨 SSE 事件恢复；S3.5h 只读会话索引与恢复命令；S3.5i instruction 资源库与托管块写入；S3.5j Go 原生 `onRequest` 模型映射与系统提示 | 本机 Agent 可预览并原子写入；敏感文本在离开本机前替换，响应时还原；会话可按来源查看并复制恢复命令；共享指令可安全写入并回滚；三协议统一改写 | 会话正文存储、成本估算、MCP/skill/subagent、`onEvent`/`onResponse`、插件 Provider 与市场、订阅、per-Key profile、本地小模型、Gemini 原生协议与公网仍不做 |
 | S4 公网 | 2–3 周 | 域名/TLS、管理隔离、可信代理、限流、成本上限、审计、备份恢复 | 外网 HTTPS 调通，管理面不可公网访问 | 订阅 OAuth 公网池 |
 | S5 生态 | 持续 | Gemini 原生、完整 Anthropic、媒体能力、SDK、客户端接入导出 | 更多客户端原生兼容 | 按榜单堆 Provider |
 
@@ -165,16 +165,16 @@ go run ./cmd/api --standalone `
   --admin-addr 127.0.0.1:18081
 ```
 
-首次启动打印管理地址和一次性 admin token。管理页登录后展示一次本机 `local` Key；之后只显示掩码和轮换入口。
+首次启动打印管理地址，默认本机模式直接建立 loopback 管理会话，不要求手工输入 admin token。工作台展示一次本机 `local` Key；之后只显示掩码和轮换入口。需要显式 Token 时使用 `--require-admin-token`，恢复 Token 时使用 `--reset-admin-token`。
 
 ### 7.2 功能闭环
 
-1. 打开管理页。
+1. 打开管理地址或数据面根地址；本机浏览器直接进入工作台。
 2. 添加一个 OpenAI 兼容 Provider，填写 Base URL 和 API Key。
 3. 执行 `GET {base_url}/models` 免费探测。
 4. 发现模型，默认禁用，人工启用。
 5. 执行一次显式确认的极小 chat 测试（可选，`max_tokens=16`）。
-6. 在初始化页复制 `local` Key。
+6. 在概览或“接入 Key”页复制 `local` Key。
 7. 用 `curl`、OpenAI SDK 或 OpenCode 调用 `/v1/chat/completions`。
 8. 得到完整 SSE 和 `[DONE]`。
 9. 重启进程，配置和 Key 仍然有效。
@@ -196,7 +196,7 @@ S1a 交付的是“可管理的本机模型入口”，不是中转站：
 - 多设备 Key 管理（S1b）。
 - 局域网监听、TLS、Remote AgentMesh。
 - `/v1/responses` 或 Codex 兼容声明。
-- 订阅 OAuth、插件、隐私脱敏、搜索/图片/视频。
+- 订阅 OAuth、通用插件运行时、per-Key 隐私 profile、本地小模型检测、搜索/图片/视频。
 - MySQL/Redis 双 Store。
 
 ## 8. S1b：设备 Key 与状态

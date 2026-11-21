@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"agentmesh/internal/catalog"
+	"agentmesh/internal/privacy"
 	"agentmesh/internal/provider"
 	"agentmesh/internal/provider/ark"
 	"agentmesh/internal/providerconfig"
@@ -52,6 +53,10 @@ type Manager struct {
 	current atomic.Pointer[Snapshot]
 	repair  atomic.Value
 
+	privacySettings    atomic.Pointer[catalog.PrivacySettings]
+	privacyDetector    atomic.Pointer[privacy.Detector]
+	middlewareSettings atomic.Pointer[catalog.MiddlewareSettings]
+
 	usageMu         sync.Mutex
 	usage           map[string]*keyUsageWindow
 	dailyTokenLimit int
@@ -68,6 +73,8 @@ func NewManager(store *catalog.Store, keyring *secrets.Keyring) *Manager {
 	m.repair.Store("")
 	m.loadCooldowns(context.Background())
 	m.loadUsageCounters(context.Background())
+	m.loadPrivacy(context.Background())
+	m.loadMiddleware(context.Background())
 	return m
 }
 

@@ -19,7 +19,9 @@ import (
 	"sync"
 	"time"
 
+	"agentmesh/internal/agentsessions"
 	"agentmesh/internal/catalog"
+	"agentmesh/internal/library"
 	"agentmesh/internal/secrets"
 )
 
@@ -27,6 +29,7 @@ type Config struct {
 	DataDir             string
 	DataAddr            string
 	AdminAddr           string
+	RequireAdminToken   bool
 	RotateLocalKey      bool
 	ResetAdminToken     bool
 	BackupDir           string
@@ -35,6 +38,8 @@ type Config struct {
 	IPRequestsPerMinute int
 	MaxBodyBytes        int64
 	DailyTokenLimit     int
+	SessionEnv          agentsessions.Env
+	LibraryEnv          library.Env
 	Stdout              io.Writer
 	Stderr              io.Writer
 }
@@ -45,6 +50,8 @@ type App struct {
 	keyring    *secrets.Keyring
 	manager    *Manager
 	resolver   *Resolver
+	sessions   *agentsessions.Scanner
+	libraryEnv library.Env
 	admin      *adminService
 	adminToken string
 	localKey   string
@@ -139,6 +146,15 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		_ = store.Close()
 		return nil, err
 	}
+	sessionEnv := cfg.SessionEnv
+	if strings.TrimSpace(sessionEnv.HomeDir) == "" {
+		sessionEnv = agentsessions.DefaultEnv()
+	}
+	sessionScanner := agentsessions.New(sessionEnv)
+	libraryEnv := cfg.LibraryEnv
+	if strings.TrimSpace(libraryEnv.HomeDir) == "" {
+		libraryEnv = library.DefaultEnv()
+	}
 	opened = true
 	if cfg.RotateLocalKey || cfg.ResetAdminToken {
 		if localKey != "" {
@@ -147,7 +163,7 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		if adminToken != "" {
 			fmt.Fprintf(cfg.Stdout, "admin token (shown once): %s\n", adminToken)
 		}
-		return &App{cfg: cfg, store: store, keyring: keyring, manager: manager, adminToken: adminToken, localKey: localKey, limiter: newDataLimiter(), dataLock: dataLock}, nil
+		return &App{cfg: cfg, store: store, keyring: keyring, manager: manager, sessions: sessionScanner, libraryEnv: libraryEnv, adminToken: adminToken, localKey: localKey, limiter: newDataLimiter(), dataLock: dataLock}, nil
 	}
 	app := &App{
 		cfg:        cfg,
@@ -155,6 +171,8 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		keyring:    keyring,
 		manager:    manager,
 		resolver:   NewResolver(manager),
+		sessions:   sessionScanner,
+		libraryEnv: libraryEnv,
 		adminToken: adminToken,
 		localKey:   localKey,
 		limiter:    newDataLimiter(),
@@ -218,7 +236,7 @@ func (a *App) Run(ctx context.Context) error {
 	if a.localKey != "" {
 		fmt.Fprintf(a.cfg.Stdout, "local API key (shown once): %s\n", a.localKey)
 	}
-	if a.adminToken != "" {
+	if a.adminToken != "" && a.cfg.RequireAdminToken {
 		fmt.Fprintf(a.cfg.Stdout, "admin token (shown once): %s\n", a.adminToken)
 	}
 	if err := a.Start(); err != nil {

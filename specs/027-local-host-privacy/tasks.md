@@ -1,6 +1,6 @@
 # S3.5 任务清单
 
-**状态** S3.5a 已通过 Windows 自动验收。后续阶段的独立交付见 [阶段复验入口](../../docs/acceptance/README.md)。
+**状态** S3.5a 已通过 Windows 自动验收；S3.5f、S3.5g、S3.5h、S3.5i、S3.5j 已完成各自纵向切片。后续阶段的独立交付见 [阶段复验入口](../../docs/acceptance/README.md)。
 
 S3.5a 的实际验收范围见 [验收记录](../../docs/acceptance/S3.5a.md)。后续工作边界见 [分工与设计稿](parallel-design.md)。
 
@@ -59,11 +59,63 @@ S3.5a 的实际验收范围见 [验收记录](../../docs/acceptance/S3.5a.md)。
 
 - [x] 请求级随机占位符、输入校验及展示文本恢复单元测试。
 
+- [x] 全局 `privacy_settings`、默认关闭、`mask` / `block` 两种动作。
+- [x] 规则检测、自定义词、JSON 文本字段遍历和请求侧替换。
+- [x] Chat SSE 跨 `delta.content` 事件恢复；tool arguments 使用同一 JSON 路径机制。
+- [x] `privacy_events` 只记录 Key、动作、类别和次数；`catalog.db` 明文检查。
+- [x] `/admin/privacy`、`/admin/privacy/test` 与工作台“脱敏”页。
+- [x] 创建 [S3.5g 验收](../../docs/acceptance/S3.5g-privacy-masking.md) 与 [决策 010](../../decisions/010-privacy-masking.md)。
+
 - [ ] `privacy_profiles` 和每 Key 绑定。
-- [ ] JSON 字符串值遍历，不修改字段名、工具 schema 和结构。
-- [ ] Chat 文本 delta、tool call arguments、Responses 事件状态机。
-- [ ] 有界占位符拆包缓存；standard masked、strict 失败关闭。
-- [ ] 日志/trace/audit/backup 敏感值测试。
+- [ ] Responses 事件、Anthropic 事件的独立专项验收。
+- [ ] 本地小模型检测器、图片 OCR、剪贴板和文件系统边界。
+- [ ] 高并发吞吐与日志/trace/backup 全链路敏感值扫描。
+
+## S3.5h：本机会话索引
+
+- [x] 新增 `internal/agentsessions`，只读索引 Codex、Claude Code、Gemini CLI、OpenCode。
+- [x] 读取 Codex `session_index.jsonl`；rollout 仅在单会话详情按 2 MiB 上限读取元数据。
+- [x] 解析 Claude Code summary、usage、cwd 和 sessionId。
+- [x] 解析 Gemini CLI 头信息和 user/gemini 轮次。
+- [x] 解析 OpenCode session JSON（只保留顶层会话）。
+- [x] 标题脱敏、截断；不返回正文、工具参数和思考内容。
+- [x] 拒绝 symlink、Windows junction/reparse point；限制文件数、单文件字节数和扫描时间。
+- [x] `GET /admin/sessions`、`GET /admin/sessions/{source}/{id}`。
+- [x] 工作台“会话”页：来源筛选、搜索、恢复命令复制、来源状态。
+- [x] 决策 011 与 [S3.5h 验收](../../docs/acceptance/S3.5h-sessions.md)。
+- [ ] 跨会话正文搜索。
+- [ ] 按会话成本与价格表。
+- [ ] 页面内直接打开终端。
+- [ ] 会话粘性与 prompt-cache 路由亲和。
+
+## S3.5i：资源库 instruction
+
+- [x] 新增 `library_assets`、`library_bindings` 与 catalog CRUD。
+- [x] 新增 `internal/library`：托管块、预览、原子写、备份、回滚。
+- [x] 固定 Codex / Claude Code / Gemini CLI / OpenCode 四个全局指令目标。
+- [x] 回滚只删除 AgentMesh 写入的块；手工修改默认拒绝，显式 `force` 才删除。
+- [x] 拒绝符号链接、junction/reparse point 和标记注入；内容上限 64 KiB。
+- [x] `/admin/library` 增删改查、preview、apply、rollback。
+- [x] 工作台“资源库”页：新建、目标勾选、差异预览、应用记录、回滚、删除。
+- [x] 决策 012 与 [S3.5i 验收](../../docs/acceptance/S3.5i-library-instructions.md)。
+- [ ] MCP server 配置资产。
+- [ ] skill 与 subagent 资产。
+- [ ] per-project 指令与多人并发冲突合并。
+
+## S3.5d：订阅实验适配器
+
+## S3.5j：Go 原生插件中间件
+
+- [x] 新增 `middleware_settings`，默认关闭并持久化。
+- [x] 实现 `model-map`：源模型映射到当前启用的模型或路由组，禁止源目标相同。
+- [x] 实现 `system-prompt`：Chat/Responses 前置 system；Anthropic 原生 `system` 前置拼接。
+- [x] 统一接入 Chat Completions、Anthropic Messages 和 Responses 子集，顺序为中间件 → 脱敏 → 配额/路由。
+- [x] 新增 `GET/PUT /admin/middleware`、审计和稳定错误映射。
+- [x] 工作台新增“插件”页：开关、提示、映射表、目标提示和热保存。
+- [x] 专项测试映射、提示注入、关闭透传、未知目标 422 和重启持久化。
+- [x] 决策 013 与 [S3.5j 验收](../../docs/acceptance/S3.5j-plugins-middleware.md)。
+- [ ] `onEvent` 与 `onResponse`。
+- [ ] 插件 Provider（npm/Bun）、插件市场和权限模型。
 
 ## S3.5d：订阅实验适配器
 

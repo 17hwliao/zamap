@@ -115,3 +115,20 @@ type Cooldown struct {
 	Until      time.Time
 	Reason     string
 }
+
+type PrivacySettings struct {
+	Enabled     bool      `json:"enabled"`
+	Action      string    `json:"action"`
+	Categories  []string  `json:"categories"`
+	CustomWords []string  `json:"custom_words"`
+	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+}
+
+type PrivacyEvent struct {
+	ID         int64     `json:"id"`
+	At         time.Time `json:"at"`
+	KeyID      string    `json:"key_id"`
+	Action     string    `json:"action"`
+	Categories []string  `json:"categories"`
+	Matches    int       `json:"matches"`
+}

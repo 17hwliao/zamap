@@ -10,6 +10,18 @@
 
 2026-11-19：[S3.5a 本机发现与本地模型](acceptance/S3.5a.md) 已通过 Windows 自动验收。后续配置接入、隐私、订阅、局域网和加密备份见 [S3.5 并行开发设计](../specs/027-local-host-privacy/parallel-design.md)。
 
+2026-11-21：[本机管理工作台](acceptance/S1a-local-workbench.md) 已把 standalone 管理页改为免手工 Token 的侧栏应用界面。决策见 [008](../decisions/008-local-admin-auto-session.md)。
+
+2026-11-21：[S3.5f 本机 Agent 配置适配](acceptance/S3.5f-agent-adapters.md) 已实现 OpenCode、Claude Code、Codex 的读取/预览/原子写入/回滚，Gemini CLI 保持只读；standalone 同时挂载 Anthropic `/v1/messages`。决策见 [009](../decisions/009-local-agent-adapters.md)。
+
+2026-11-21：[S3.5g 请求脱敏](acceptance/S3.5g-privacy-masking.md) 已实现默认关闭的规则检测、请求占位符、阻止模式、跨 SSE 事件恢复、设置持久化和工作台“脱敏”页。决策见 [010](../decisions/010-privacy-masking.md)。
+
+2026-11-21：[magpie 功能对照与缺口](magpie-feature-parity.zh-CN.md) 按导航逐项列出 Agent、会话、资源库、供应商、路由、网关、用量、脱敏、插件的实现状态。[S3.5h 本机会话索引](acceptance/S3.5h-sessions.md) 已实现只读会话列表、恢复命令和工作台“会话”页；决策见 [011](../decisions/011-local-session-index.md)。
+
+2026-11-21：[S3.5i 资源库](acceptance/S3.5i-library-instructions.md) 已实现 instruction 资产的保存、目标预览、托管块写入、备份与只删自己块的运行回滚；MCP server、skill、subagent 仍未实现。决策见 [012](../decisions/012-library-managed-instructions.md)。
+
+2026-11-21：[S3.5j 插件中间件](acceptance/S3.5j-plugins-middleware.md) 已实现 Go 原生请求改写的模型映射与系统提示子集；Chat、Anthropic 和 Responses 共用该顺序。`onEvent`、`onResponse`、插件 Provider 与市场仍未实现。决策见 [013](../decisions/013-native-request-middleware.md)。
+
 本目录是现有资料的索引：不移动、不删除、不覆盖 README、规格、决策或私有阶段记录。运行时行为以代码和 015 HTTP 契约为准；路线图只说明计划和边界。
 
 ## 推荐阅读路径
@@ -27,7 +39,7 @@
 | 网关、真实 Adapter、鉴权 | [001](../specs/001-local-mock-stream-gateway/spec.md)、[002](../specs/002-real-provider-adapters/spec.md)、[003 契约](../specs/003-local-api-key-gate/contract.md) |
 | Trace、配额与账务 | [004 契约](../specs/004-observability-trace-records/contract.md)、[005](../specs/005-quota-reservation-state/spec.md)、[006 迁移](../specs/006-quota-reservation-persistence/migration-plan.md)、[011](../specs/011-usage-outbox-ledger/spec.md) |
 | 认证、限流与 API 契约 | [012](../specs/012-token-bucket-rate-limit/spec.md)、[013](../specs/013-tenant-key-persistence/spec.md)、[015](../specs/015-api-contract-consolidation/spec.md) |
-| 中转控制面（设计/验收） | [路线图](RELAY-ROADMAP.zh-CN.md)、[单机设计](standalone-control-plane.zh-CN.md)、[S3.5 设计](S3.5-local-host-privacy.zh-CN.md)、[026](../specs/026-standalone-control-plane/spec.md)、[027](../specs/027-local-host-privacy/spec.md)、[决策 005](../decisions/005-standalone-control-plane.md)、[决策 007](../decisions/007-local-host-subscription-privacy.md)、[S0](acceptance/S0.md)、[S1a](acceptance/S1a.md)、[S1b](acceptance/S1b.md)、[S2](acceptance/S2.md)、[S2.5](acceptance/S2.5.md)、[S3](acceptance/S3.md)、[S4 本地模拟](acceptance/S4-local-simulation.md) |
+| 中转控制面（设计/验收） | [路线图](RELAY-ROADMAP.zh-CN.md)、[magpie 功能对照](magpie-feature-parity.zh-CN.md)、[单机设计](standalone-control-plane.zh-CN.md)、[S3.5 设计](S3.5-local-host-privacy.zh-CN.md)、[026](../specs/026-standalone-control-plane/spec.md)、[027](../specs/027-local-host-privacy/spec.md)、[决策 005](../decisions/005-standalone-control-plane.md)、[决策 007](../decisions/007-local-host-subscription-privacy.md)、[决策 008](../decisions/008-local-admin-auto-session.md)、[决策 009](../decisions/009-local-agent-adapters.md)、[决策 010](../decisions/010-privacy-masking.md)、[决策 011](../decisions/011-local-session-index.md)、[决策 012](../decisions/012-library-managed-instructions.md)、[决策 013](../decisions/013-native-request-middleware.md)、[S0](acceptance/S0.md)、[S1a](acceptance/S1a.md)、[S1a 工作台](acceptance/S1a-local-workbench.md)、[S1b](acceptance/S1b.md)、[S2](acceptance/S2.md)、[S2.5](acceptance/S2.5.md)、[S3](acceptance/S3.md)、[S3.5f 配置适配](acceptance/S3.5f-agent-adapters.md)、[S3.5g 请求脱敏](acceptance/S3.5g-privacy-masking.md)、[S3.5h 会话索引](acceptance/S3.5h-sessions.md)、[S3.5i 资源库](acceptance/S3.5i-library-instructions.md)、[S3.5j 插件中间件](acceptance/S3.5j-plugins-middleware.md)、[S4 本地模拟](acceptance/S4-local-simulation.md) |
 | 实测与演示 | [014](../specs/014-real-provider-evidence/spec.md)、[017](../specs/017-local-concurrency-benchmark/spec.md)、[018](../specs/018-admin-api-demo/spec.md)、[021](../specs/021-single-provider-verification/spec.md) |
 | 长期取舍 | [Provider 边界](../decisions/001-provider-adapter-boundary.md)、[Reservation 结算](../decisions/002-reservation-settlement-boundary.md)、[gRPC 延后](../decisions/003-grpc-deferred.md)、[估算用量不退款](../decisions/004-estimated-usage-no-refund.md) |
 

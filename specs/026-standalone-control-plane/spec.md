@@ -11,7 +11,9 @@ status: draft
 
 **设计文档：** [单机控制面设计](../../docs/standalone-control-plane.zh-CN.md)
 **路线图：** [中转控制面路线图](../../docs/RELAY-ROADMAP.zh-CN.md)
-**决策：** [决策 005](../../decisions/005-standalone-control-plane.md)
+**决策：** [决策 005](../../decisions/005-standalone-control-plane.md)、[决策 008](../../decisions/008-local-admin-auto-session.md)
+
+> 2026-11-21 修订：本机管理面默认使用 loopback 自动会话，不再要求打开页面后手工输入 admin token；显式 Token 模式由 `--require-admin-token` 保留。下文涉及“登录”的段落按决策 008 解释。
 
 ## 1. 目标
 
@@ -19,7 +21,7 @@ S1a 必须形成一个可演示、可重启、可修复的本地闭环：
 
 ```text
 standalone 启动
-  → 管理页登录
+  → 本机自动进入管理工作台
   → 添加 Provider
   → GET /models 探测
   → 发现模型并启用
@@ -145,14 +147,14 @@ standalone 启动
 - `internal/identity` 定义 `admin`、`local`、`app_key` 三种 Kind。
 - S1a 只实际生成一个 `local` Key，拥有 `chat.write` 和 `models.read`。
 - 数据面拒绝 `admin`；管理面拒绝 `local`/`app_key`。
-- 管理 token 只存哈希，只打印一次。
+- 管理 token 只存哈希；默认本机模式不打印，`--require-admin-token` 需要时可用 `--reset-admin-token` 重新生成。
 - local Key 只存哈希，只在初始化页展示一次；`--rotate-local-key` 可轮换。
 - S1a 不解析 `X-Forwarded-For`/`X-Real-IP`。
 
 ### 4.8 管理页面
 
-- 初始化/状态、服务商、模型、运行状态四个区域。
-- 登录使用 admin token 换 HttpOnly + SameSite=Strict cookie；修改请求带 CSRF。
+- 固定侧栏工作台：概览、服务商、模型目录、路由组、用量、本机资源、接入 Key。
+- 默认使用 loopback 自动会话换 HttpOnly + SameSite=Strict cookie；`--require-admin-token` 可恢复显式 Token。修改请求都必须带 CSRF。
 - 不使用 localStorage 保存 token。
 - 静态资源本地提供，CSP 限制 `default-src 'self'`。
 - 不显示明文凭据、密文、admin token 或 local Key（除初始化一次性展示）。
@@ -226,7 +228,7 @@ standalone 启动
 ### 8.1 必须通过
 
 1. 无 MySQL/Redis 的临时数据目录启动 standalone。
-2. 终端显示管理地址和一次性 admin token。
+2. 打开终端显示的管理地址，本机默认直接进入工作台。
 3. 管理页添加一个 OpenAI 兼容 Provider。
 4. `/models` 探测成功，发现模型默认禁用。
 5. 启用模型后，管理页显示一次 local Key。

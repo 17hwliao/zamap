@@ -68,6 +68,7 @@ func main() {
 	standaloneMode := flags.Bool("standalone", false, "run the local SQLite control plane without MySQL/Redis")
 	dataDir := flags.String("data-dir", "", "standalone data directory")
 	adminAddr := flags.String("admin-addr", "127.0.0.1:18081", "standalone administration listen address")
+	requireAdminToken := flags.Bool("require-admin-token", false, "require the standalone admin token instead of an automatic local session")
 	rotateLocalKey := flags.Bool("rotate-local-key", false, "rotate the standalone local API key and exit")
 	resetAdminToken := flags.Bool("reset-admin-token", false, "reset the standalone admin token and exit")
 	backupDir := flags.String("backup-dir", "", "back up the standalone data directory and exit")
@@ -87,7 +88,8 @@ func main() {
 		}
 		if err := standalone.Run(ctx, standalone.Config{
 			DataDir: *dataDir, DataAddr: *address, AdminAddr: *adminAddr,
-			RotateLocalKey: *rotateLocalKey, ResetAdminToken: *resetAdminToken,
+			RequireAdminToken: *requireAdminToken,
+			RotateLocalKey:    *rotateLocalKey, ResetAdminToken: *resetAdminToken,
 			BackupDir: *backupDir, RestoreDir: *restoreDir,
 			MaxConcurrent: *maxConcurrent, IPRequestsPerMinute: *ipRequestsPerMinute,
 			MaxBodyBytes: *maxBodyBytes, DailyTokenLimit: *dailyTokenLimit,

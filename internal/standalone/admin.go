@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"agentmesh/internal/catalog"
+	"agentmesh/internal/library"
 )
 
 const adminCookieName = "agentmesh_admin"
@@ -57,6 +58,10 @@ func (s *adminService) takeLocalKeyOnce() string {
 }
 
 func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/" {
+		http.Redirect(w, r, "/admin/", http.StatusFound)
+		return
+	}
 	if r.URL.Path == "/admin" {
 		http.Redirect(w, r, "/admin/", http.StatusMovedPermanently)
 		return
@@ -87,12 +92,27 @@ func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/admin/usage":
 		s.handleUsage(w, r)
 		return
+	case r.URL.Path == "/admin/privacy" || r.URL.Path == "/admin/privacy/test":
+		s.handlePrivacy(w, r)
+		return
+	case r.URL.Path == "/admin/middleware":
+		s.handleMiddleware(w, r)
+		return
 	case r.URL.Path == "/admin/audit":
 		s.handleAudit(w, r)
 		return
 	case r.URL.Path == "/admin/host/agents" || r.URL.Path == "/admin/host/scan" ||
 		r.URL.Path == "/admin/host/local-models/scan" || r.URL.Path == "/admin/host/local-models/import":
 		s.handleHost(w, r)
+		return
+	case r.URL.Path == "/admin/agents" || strings.HasPrefix(r.URL.Path, "/admin/agents/"):
+		s.handleAgents(w, r)
+		return
+	case r.URL.Path == "/admin/sessions" || strings.HasPrefix(r.URL.Path, "/admin/sessions/"):
+		s.handleSessions(w, r)
+		return
+	case r.URL.Path == "/admin/library" || strings.HasPrefix(r.URL.Path, "/admin/library/"):
+		s.handleLibrary(w, r)
 		return
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -107,14 +127,28 @@ func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *adminService) handleSession(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodPost:
-		if !s.allowLogin(r) {
-			writeError(w, http.StatusTooManyRequests, "admin_login_rate_limited")
-			return
-		}
 		var input struct {
 			Token string `json:"token"`
 		}
-		if err := decodeJSON(r, &input); err != nil || !s.app.adminTokenMatches(input.Token) {
+		if r.ContentLength != 0 {
+			if err := decodeJSON(r, &input); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_json")
+				return
+			}
+		}
+		explicit := strings.TrimSpace(input.Token) != ""
+		if explicit || s.app.cfg.RequireAdminToken {
+			if !s.allowLogin(r) {
+				writeError(w, http.StatusTooManyRequests, "admin_login_rate_limited")
+				return
+			}
+		}
+		if s.app.cfg.RequireAdminToken || explicit {
+			if !s.app.adminTokenMatches(input.Token) {
+				writeError(w, http.StatusUnauthorized, "admin_auth_failed")
+				return
+			}
+		} else if !loopbackRequest(r) {
 			writeError(w, http.StatusUnauthorized, "admin_auth_failed")
 			return
 		}
@@ -149,6 +183,15 @@ func (s *adminService) handleSession(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 	}
+}
+
+func loopbackRequest(r *http.Request) bool {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
 }
 
 func (s *adminService) handleState(w http.ResponseWriter, r *http.Request) {
@@ -684,6 +727,17 @@ func writeOperationError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "not_found")
 	case errors.Is(err, catalog.ErrConflict):
 		writeError(w, http.StatusConflict, "conflict")
+	case errors.Is(err, library.ErrBlockModified):
+		writeError(w, http.StatusConflict, "library_block_modified")
+	case errors.Is(err, library.ErrBlockMalformed) || errors.Is(err, library.ErrBlockDuplicate):
+		writeError(w, http.StatusConflict, stableCode(err))
+	case errors.Is(err, library.ErrUnknownAgent) || errors.Is(err, library.ErrAgentUnavailable):
+		writeError(w, http.StatusUnprocessableEntity, stableCode(err))
+	case strings.Contains(err.Error(), "library_apply_requires_confirm"):
+		writeError(w, http.StatusUnprocessableEntity, "library_apply_requires_confirm")
+	case strings.Contains(err.Error(), "library_asset_disabled") ||
+		strings.Contains(err.Error(), "library_kind_unsupported"):
+		writeError(w, http.StatusUnprocessableEntity, stableCode(err))
 	case strings.Contains(err.Error(), "local_models_import_requires_confirm") ||
 		strings.Contains(err.Error(), "local_models_empty"):
 		writeError(w, http.StatusUnprocessableEntity, stableCode(err))

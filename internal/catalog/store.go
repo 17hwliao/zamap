@@ -461,4 +461,47 @@ var schemaStatements = []string{
 		outcome TEXT NOT NULL,
 		detail TEXT NOT NULL DEFAULT ''
 	)`,
+	`CREATE TABLE IF NOT EXISTS privacy_settings (
+		id INTEGER PRIMARY KEY CHECK(id=1),
+		enabled INTEGER NOT NULL,
+		action TEXT NOT NULL,
+		categories TEXT NOT NULL,
+		custom_words TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS privacy_events (
+		id INTEGER PRIMARY KEY AUTOINCREMENT,
+		at TEXT NOT NULL,
+		key_id TEXT NOT NULL,
+		action TEXT NOT NULL,
+		categories TEXT NOT NULL,
+		matches INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS privacy_events_at ON privacy_events(at)`,
+	`CREATE TABLE IF NOT EXISTS middleware_settings (
+		id INTEGER PRIMARY KEY CHECK(id=1),
+		enabled INTEGER NOT NULL DEFAULT 0,
+		mappings TEXT NOT NULL DEFAULT '{}',
+		system_prompt TEXT NOT NULL DEFAULT '',
+		updated_at TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS library_assets (
+		id TEXT PRIMARY KEY,
+		kind TEXT NOT NULL DEFAULT 'instruction',
+		name TEXT NOT NULL UNIQUE,
+		description TEXT NOT NULL DEFAULT '',
+		content TEXT NOT NULL,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS library_bindings (
+		asset_id TEXT NOT NULL,
+		agent_id TEXT NOT NULL,
+		path TEXT NOT NULL,
+		content_hash TEXT NOT NULL,
+		created_file INTEGER NOT NULL DEFAULT 0,
+		applied_at TEXT NOT NULL,
+		PRIMARY KEY(asset_id, agent_id)
+	)`,
 }

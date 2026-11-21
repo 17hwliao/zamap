@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | S0 | [S0.md](S0.md) | `go test -count=1 ./internal/...` |
 | S1a | [S1a.md](S1a.md) | `go test -count=1 ./internal/standalone -run '^TestS1A'` |
+| S1a 本地工作台 | [S1a-local-workbench.md](S1a-local-workbench.md) | `go test -count=1 ./internal/standalone -run '^Test(LocalAdmin|RequireAdmin|DataPlaneRoot)'` |
 | S1b | [S1b.md](S1b.md) | `go test -count=1 ./internal/standalone -run '^TestS1B'` |
 | S2 | [S2.md](S2.md) | `go test -count=1 ./internal/standalone -run '^TestS2'` |
 | S2.5 | [S2.5.md](S2.5.md) | `go test -count=1 ./internal/standalone -run '^TestS25'` |
@@ -18,6 +19,11 @@
 | S3.5d 授权核对 | [S3.5d 调研](S3.5d-authorization.md) | 官方文档核对 |
 | S3.5e 地址校验 | [S3.5e 地址校验](S3.5e-address-validation.md) | `go test -count=1 ./internal/standalone -run '^TestValidateLANAddress$'` |
 | S3.6 目录锁 | [S3.6 目录锁](S3.6-directory-lock.md) | `go test -count=1 ./internal/standalone -run '^TestDataDirLockAcrossProcesses$'` |
+| S3.5f 本机 Agent 配置适配 | [S3.5f 配置适配](S3.5f-agent-adapters.md) | `go test -count=1 ./internal/agentconfig ./internal/standalone -run 'TestAgent|TestAnthropic|TestOpenCode|TestClaude|TestCodex'` |
+| S3.5g 请求脱敏 | [S3.5g 请求脱敏](S3.5g-privacy-masking.md) | `go test -count=1 ./internal/privacy ./internal/standalone -run 'TestS35gPrivacy|TestPrivacyResponseWriter|TestRestoreStream|TestDetector'` |
+| S3.5h 本机会话索引 | [S3.5h 会话索引](S3.5h-sessions.md) | `go test -count=1 ./internal/agentsessions ./internal/standalone -run 'TestScan\|TestSessions'` |
+| S3.5i 资源库指令 | [S3.5i 资源库](S3.5i-library-instructions.md) | `go test -count=1 ./internal/library ./internal/standalone -run '^TestLibrary'` |
+| S3.5j 插件中间件 | [S3.5j 插件中间件](S3.5j-plugins-middleware.md) | `go test -count=1 ./internal/standalone -run '^TestS35jMiddleware'` |
 | S4（本地模拟） | [S4-local-simulation.md](S4-local-simulation.md) | `go test -count=1 ./internal/standalone -run '^TestS4'` |
 
 ## 统一收尾
@@ -35,6 +41,12 @@ git diff --check
 ## 边界
 
 - S3 使用 loopback 上的两个本地实例和 `httptest` 自签 TLS 模拟，不代表真实局域网设备验收。
+- S3.5f 的写入测试使用临时 `HOME` 夹具；真实用户配置只做只读预览，没有写入。
+- S3.5f 的 Codex 只验证配置写入，未用真实 Codex 验证 chat wire API；Gemini CLI 只读。
+- S3.5g 使用规则检测与 `httptest` 上游；不包含本地小模型、per-Key profile、图片 OCR 或完整 DLP。
+- S3.5h 只读索引本机会话元数据，不复制正文；不代表 magpie 的完整会话、成本或终端打开能力。
+- S3.5i 只支持全局 instruction 资产；MCP server、skill、subagent 和项目内文件仍未实现。
+- S3.5j 只覆盖 Go 原生 `onRequest` 的模型映射和系统提示；`onEvent`、`onResponse`、插件 Provider、市场与权限模型仍未实现。
 - S4-local-simulation 使用 loopback、`httptest` TLS/反向代理和本地 SQLite，不代表真实域名、公网、MySQL/Redis 或多副本部署。
 - S4 的 daily token limit 是本地成本保护阈值，不是货币计费或可信账单。
 - 当前 Windows 环境无法完成 `go test -race`（cgo 构建失败）；race 需在具备可用 C 工具链的 Linux/CI 环境执行。
