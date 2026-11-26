@@ -22,6 +22,8 @@
 
 2026-11-21：[S3.5j 插件中间件](acceptance/S3.5j-plugins-middleware.md) 已实现 Go 原生请求改写的模型映射与系统提示子集；Chat、Anthropic 和 Responses 共用该顺序。`onEvent`、`onResponse`、插件 Provider 与市场仍未实现。决策见 [013](../decisions/013-native-request-middleware.md)。
 
+2026-11-26：[AgentMesh 项目协作文档](COLLABORATION.zh-CN.md) 汇总当前可信基线、系统全貌、模块地图、已交付阶段、验证方式、协作约定、已知缺口和第一次接手清单。
+
 本目录是现有资料的索引：不移动、不删除、不覆盖 README、规格、决策或私有阶段记录。运行时行为以代码和 015 HTTP 契约为准；路线图只说明计划和边界。
 
 ## 推荐阅读路径
