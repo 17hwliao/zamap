@@ -10,9 +10,10 @@ import (
 )
 
 type agentTargetInput struct {
-	Model   string `json:"model"`
-	BaseURL string `json:"base_url"`
-	APIKey  string `json:"api_key"`
+	Model           string `json:"model"`
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 var errAgentModelNotAvailable = errors.New("agent_model_not_available")
@@ -35,10 +36,12 @@ func (s *adminService) listAgents(w http.ResponseWriter, r *http.Request) {
 	models := []string{}
 	if snapshot != nil {
 		models = append(models, snapshot.ModelList...)
-		models = append(models, snapshot.GroupList...)
+		for _, g := range snapshot.GroupList {
+			models = append(models, "group/"+g)
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"data":             agentconfig.List(agentconfig.DefaultEnv()),
+		"data":             agentconfig.List(s.app.agentEnv()),
 		"models":           models,
 		"default_base_url": s.app.dataURL,
 	})
@@ -52,6 +55,7 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 		return
 	}
 	agentID, action := parts[0], parts[1]
+	env := s.app.agentEnv()
 	switch action {
 	case "preview":
 		if r.Method != http.MethodPost {
@@ -63,9 +67,10 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			writeError(w, http.StatusBadRequest, "invalid_json")
 			return
 		}
+		target := s.buildAgentTarget(agentID, input)
 		// Preview is read-only: it lets the operator inspect the exact bytes even
 		// before the target model is enabled. Apply still requires a live model.
-		change, err := agentconfig.Preview(agentconfig.DefaultEnv(), agentID, targetFrom(input))
+		change, err := agentconfig.Preview(env, agentID, target)
 		if err != nil {
 			writeAgentError(w, err)
 			return
@@ -92,11 +97,15 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			writeAgentError(w, err)
 			return
 		}
-		result, err := agentconfig.Apply(agentconfig.DefaultEnv(), s.app.cfg.DataDir, agentID, targetFrom(input.agentTargetInput))
+		target := s.buildAgentTarget(agentID, input.agentTargetInput)
+		result, err := agentconfig.Apply(env, s.app.cfg.DataDir, agentID, target)
 		if err != nil {
 			s.app.manager.Audit(r.Context(), sessionActor(session), "agent.configure", agentID, "error", err.Error())
 			writeAgentError(w, err)
 			return
+		}
+		if agentID == "codex" && s.app.store != nil {
+			_ = s.app.store.SetMeta(r.Context(), metaCodexDefaultModel, strings.TrimSpace(input.Model))
 		}
 		s.app.manager.Audit(r.Context(), sessionActor(session), "agent.configure", agentID, "ok", result.Path)
 		writeJSON(w, http.StatusOK, result)
@@ -128,7 +137,7 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			writeError(w, http.StatusUnprocessableEntity, "agent_rollback_requires_confirm")
 			return
 		}
-		result, err := agentconfig.Rollback(agentconfig.DefaultEnv(), s.app.cfg.DataDir, agentID, input.BackupID)
+		result, err := agentconfig.Rollback(env, s.app.cfg.DataDir, agentID, input.BackupID)
 		if err != nil {
 			s.app.manager.Audit(r.Context(), sessionActor(session), "agent.rollback", agentID, "error", err.Error())
 			writeAgentError(w, err)
@@ -156,15 +165,26 @@ func (s *adminService) checkAgentModel(model string) error {
 		}
 	}
 	for _, candidate := range snapshot.GroupList {
-		if candidate == model {
+		if candidate == model || "group/"+candidate == model {
 			return nil
 		}
 	}
 	return errAgentModelNotAvailable
 }
 
-func targetFrom(input agentTargetInput) agentconfig.Target {
-	return agentconfig.Target{Model: input.Model, BaseURL: input.BaseURL, APIKey: input.APIKey}
+func (s *adminService) buildAgentTarget(agentID string, input agentTargetInput) agentconfig.Target {
+	target := agentconfig.Target{
+		Model:           input.Model,
+		BaseURL:         input.BaseURL,
+		APIKey:          input.APIKey,
+		ReasoningEffort: input.ReasoningEffort,
+	}
+	if agentID == "codex" && s.app != nil && s.app.manager != nil {
+		if raw, err := s.app.manager.RenderCodexCatalogJSONForKey(input.ReasoningEffort, input.Model, input.APIKey); err == nil {
+			target.CatalogJSON = raw
+		}
+	}
+	return target
 }
 
 func sessionActor(session adminSession) string {

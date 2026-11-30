@@ -16,6 +16,7 @@ type Message struct {
 	Name       string        `json:"-"`
 	ToolCallID string        `json:"-"`
 	ToolCalls  []ToolCall    `json:"-"`
+	Reasoning  string        `json:"-"`
 }
 
 // ChatRequest is input to one provider attempt. It contains no credentials or
@@ -32,6 +33,9 @@ type ChatRequest struct {
 	Stop              json.RawMessage  `json:"stop,omitempty"`
 	ResponseFormat    json.RawMessage  `json:"response_format,omitempty"`
 	Seed              *int             `json:"seed,omitempty"`
+	ReasoningEffort   string           `json:"reasoning_effort,omitempty"`
+	SessionID         string           `json:"-"`
+	AgentMode         bool             `json:"-"`
 }
 
 // Usage is provider-observed usage; only verified actual usage settles money.
@@ -44,10 +48,11 @@ type Usage struct {
 
 // Chunk is one incremental stream result.
 type Chunk struct {
-	Delta        string          `json:"delta"`
-	Usage        *Usage          `json:"usage,omitempty"`
-	ToolCalls    []ToolCallDelta `json:"tool_calls,omitempty"`
-	FinishReason string          `json:"finish_reason,omitempty"`
+	Delta          string          `json:"delta"`
+	ReasoningDelta string          `json:"reasoning_delta,omitempty"`
+	Usage          *Usage          `json:"usage,omitempty"`
+	ToolCalls      []ToolCallDelta `json:"tool_calls,omitempty"`
+	FinishReason   string          `json:"finish_reason,omitempty"`
 }
 
 // Emit forwards one chunk. Returning an error stops the provider attempt.

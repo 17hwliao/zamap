@@ -39,7 +39,7 @@ func (d tomlDocument) bytes() []byte {
 	return []byte(text)
 }
 
-var sectionPattern = regexp.MustCompile(`^\s*\[\[?([^\]]+)\]\]?\s*(#.*)?$`)
+var sectionPattern = regexp.MustCompile(`^\s*\[\[?((?:"(?:\\.|[^"\\])*"|'[^']*'|[^\]])+)\]\]?\s*(#.*)?$`)
 
 func (d *tomlDocument) sectionRange(name string) (start, end int) {
 	start = -1
@@ -89,24 +89,25 @@ func tomlSetTopLevel(raw []byte, key, value string) []byte {
 			break
 		}
 	}
-	insertAt := -1
 	for index := 0; index < firstSection; index++ {
-		if strings.TrimSpace(doc.lines[index]) == "" || strings.HasPrefix(strings.TrimSpace(doc.lines[index]), "#") {
-			continue
-		}
-		if strings.Contains(doc.lines[index], "=") {
-			insertAt = index
-		}
 		if updated, ok := assignmentLine(doc.lines[index], key, value); ok {
 			doc.lines[index] = updated
 			return doc.bytes()
 		}
 	}
 	line := key + " = " + strconv.Quote(value)
-	if insertAt < 0 {
+	if firstSection >= len(doc.lines) {
+		doc.lines = append(doc.lines, line)
+		return doc.bytes()
+	}
+	insertAt := firstSection
+	for insertAt > 0 && strings.TrimSpace(doc.lines[insertAt-1]) == "" {
+		insertAt--
+	}
+	if insertAt == 0 {
 		doc.lines = append([]string{line}, doc.lines...)
 	} else {
-		doc.lines = append(doc.lines[:insertAt+1], append([]string{line}, doc.lines[insertAt+1:]...)...)
+		doc.lines = append(doc.lines[:insertAt], append([]string{line}, doc.lines[insertAt:]...)...)
 	}
 	return doc.bytes()
 }
@@ -134,6 +135,21 @@ func tomlSetSection(raw []byte, section, key, value string) []byte {
 	}
 	doc.lines = append(doc.lines[:insertAt], append([]string{key + " = " + strconv.Quote(value)}, doc.lines[insertAt:]...)...)
 	return doc.bytes()
+}
+
+func tomlDeleteSectionKey(raw []byte, section, key string) []byte {
+	doc := parseTOML(raw)
+	start, end := doc.sectionRange(section)
+	if start < 0 {
+		return raw
+	}
+	for index := start + 1; index < end; index++ {
+		if _, ok := assignmentLine(doc.lines[index], key, ""); ok {
+			doc.lines = append(doc.lines[:index], doc.lines[index+1:]...)
+			return doc.bytes()
+		}
+	}
+	return raw
 }
 
 func tomlGetTopLevel(raw []byte, key string) string {

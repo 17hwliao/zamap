@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -425,7 +426,7 @@ func (s *Store) finalize(ctx context.Context, id string, resolve []Resolution, p
 	return tx.Commit()
 }
 func (s *Store) Recover(ctx context.Context) error {
-	rows, e := s.DB.QueryContext(ctx, "SELECT request_id FROM billing_requests WHERE state='held' AND updated_at<UTC_TIMESTAMP(6)-INTERVAL 5 MINUTE LIMIT 100")
+	rows, e := s.DB.QueryContext(ctx, "SELECT request_id FROM billing_requests WHERE state='held' AND updated_at<UTC_TIMESTAMP(6)-INTERVAL 5 MINUTE ORDER BY updated_at,request_id LIMIT 100")
 	if e != nil {
 		return e
 	}
@@ -443,10 +444,11 @@ func (s *Store) Recover(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
+	var failures []error
 	for _, id := range ids {
 		if e = s.finalize(ctx, id, nil, ""); e != nil {
-			return e
+			failures = append(failures, fmt.Errorf("billing recovery %s: %w", id, e))
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }

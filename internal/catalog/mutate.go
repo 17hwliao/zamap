@@ -32,14 +32,54 @@ func InsertProvider(ctx context.Context, tx *sql.Tx, p Provider) error {
 }
 
 func UpdateProvider(ctx context.Context, tx *sql.Tx, p Provider) error {
-	result, err := tx.ExecContext(ctx, `UPDATE providers SET
+	return updateProvider(ctx, tx, p, nil)
+}
+
+// UpdateProviderCAS updates a provider only when the caller's expected
+// revision still matches. A stale write is reported as ErrConflict instead of
+// silently overwriting a newer administrator edit.
+func UpdateProviderCAS(ctx context.Context, tx *sql.Tx, p Provider, expectedRevision int) error {
+	if expectedRevision <= 0 {
+		return ErrConflict
+	}
+	return updateProvider(ctx, tx, p, &expectedRevision)
+}
+
+func updateProvider(ctx context.Context, tx *sql.Tx, p Provider, expectedRevision *int) error {
+	query := `UPDATE providers SET
 		name=?,base_url=?,kind=?,auth_type=?,tls_insecure=?,enabled=?,revision=?,updated_at=?
-		WHERE id=? AND deleted_at IS NULL`,
-		p.Name, p.BaseURL, p.Kind, p.AuthType, boolInt(p.TLSInsecure), boolInt(p.Enabled), p.Revision, formatTime(p.UpdatedAt), p.ID)
+		WHERE id=? AND deleted_at IS NULL`
+	args := []any{
+		p.Name, p.BaseURL, p.Kind, p.AuthType, boolInt(p.TLSInsecure), boolInt(p.Enabled),
+		p.Revision, formatTime(p.UpdatedAt), p.ID,
+	}
+	if expectedRevision != nil {
+		query += ` AND revision=?`
+		args = append(args, *expectedRevision)
+	}
+	result, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}
-	return requireChanged(result)
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed > 0 {
+		return nil
+	}
+	if expectedRevision == nil {
+		return ErrNotFound
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM providers WHERE id=? AND deleted_at IS NULL`, p.ID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return ErrConflict
 }
 
 func SoftDeleteProvider(ctx context.Context, tx *sql.Tx, id string, at time.Time) error {
@@ -81,24 +121,51 @@ type DiscoveryResult struct {
 	Updated int `json:"updated"`
 }
 
+type DiscoveredModelSpec struct {
+	UpstreamID      string
+	Tools           bool
+	Vision          bool
+	ForceVisionOff  bool
+	MaxOutputTokens int
+}
+
 func UpsertDiscoveredModels(ctx context.Context, tx *sql.Tx, providerID, slug string, upstream []string, at time.Time) (DiscoveryResult, error) {
-	var result DiscoveryResult
-	seen := make(map[string]bool, len(upstream))
+	specs := make([]DiscoveredModelSpec, 0, len(upstream))
 	for _, id := range upstream {
-		id = strings.TrimSpace(id)
-		if id == "" {
+		specs = append(specs, DiscoveredModelSpec{
+			UpstreamID:      id,
+			MaxOutputTokens: DefaultModelOutputTokens,
+		})
+	}
+	return UpsertDiscoveredModelSpecs(ctx, tx, providerID, slug, specs, at)
+}
+
+func UpsertDiscoveredModelSpecs(ctx context.Context, tx *sql.Tx, providerID, slug string, specs []DiscoveredModelSpec, at time.Time) (DiscoveryResult, error) {
+	var result DiscoveryResult
+	seen := make(map[string]bool, len(specs))
+	for _, spec := range specs {
+		id := strings.TrimSpace(spec.UpstreamID)
+		if id == "" || seen[id] {
 			continue
 		}
 		publicID := slug + "/" + id
 		seen[id] = true
+		maxOut := spec.MaxOutputTokens
+		if maxOut <= 0 {
+			maxOut = DefaultModelOutputTokens
+		}
+		vision := spec.Vision
+		if spec.ForceVisionOff {
+			vision = false
+		}
 		var existing string
 		err := tx.QueryRowContext(ctx, `SELECT id FROM models WHERE provider_id=? AND upstream_id=?`, providerID, id).Scan(&existing)
 		if errors.Is(err, sql.ErrNoRows) {
 			modelID := NewID("mdl")
 			if _, err := tx.ExecContext(ctx, `INSERT INTO models
 				(id,provider_id,upstream_id,public_id,enabled,stale,tools,vision,max_output_tokens,source,created_at,updated_at)
-				VALUES(?,?,?,?,0,0,0,0,?,'discovered',?,?)`,
-				modelID, providerID, id, publicID, DefaultModelOutputTokens, formatTime(at), formatTime(at)); err != nil {
+				VALUES(?,?,?,?,0,0,?,?,?,'discovered',?,?)`,
+				modelID, providerID, id, publicID, boolInt(spec.Tools), boolInt(vision), maxOut, formatTime(at), formatTime(at)); err != nil {
 				if isUniqueError(err) {
 					return result, ErrConflict
 				}
@@ -111,10 +178,18 @@ func UpsertDiscoveredModels(ctx context.Context, tx *sql.Tx, providerID, slug st
 			return result, err
 		}
 		// Discovery refreshes identity and stale state only. It must not
-		// overwrite administrator-controlled enabled/tools/vision values.
-		if _, err := tx.ExecContext(ctx, `UPDATE models SET public_id=?,stale=0,updated_at=?
-			WHERE id=?`, publicID, formatTime(at), existing); err != nil {
-			return result, err
+		// overwrite administrator-controlled enabled/tools/vision values, except
+		// when a provider site strictly forbids vision on a model family.
+		if spec.ForceVisionOff {
+			if _, err := tx.ExecContext(ctx, `UPDATE models SET public_id=?,stale=0,vision=0,updated_at=?
+				WHERE id=?`, publicID, formatTime(at), existing); err != nil {
+				return result, err
+			}
+		} else {
+			if _, err := tx.ExecContext(ctx, `UPDATE models SET public_id=?,stale=0,updated_at=?
+				WHERE id=?`, publicID, formatTime(at), existing); err != nil {
+				return result, err
+			}
 		}
 		result.Updated++
 	}
@@ -206,11 +281,11 @@ func SetModelState(ctx context.Context, tx *sql.Tx, id string, enabled, tools, v
 
 func InsertClientKey(ctx context.Context, tx *sql.Tx, k ClientKey) error {
 	_, err := tx.ExecContext(ctx, `INSERT INTO client_keys
-		(id,name,prefix,hash,scopes,enabled,rpm,daily_requests,daily_tokens,model_allowlist,tenant_id,created_at,updated_at,last_used_at,expires_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		(id,name,prefix,hash,scopes,enabled,rpm,daily_requests,daily_tokens,model_allowlist,tenant_id,created_at,updated_at,last_used_at,expires_at,revoked_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		k.ID, k.Name, k.Prefix, k.Hash, joinList(k.Scopes), boolInt(k.Enabled), k.RPM, k.DailyRequests, k.DailyTokens,
 		joinList(k.ModelAllowlist), k.TenantID, formatTime(k.CreatedAt), formatTime(k.UpdatedAt),
-		nullableTime(k.LastUsedAt), nullableTime(k.ExpiresAt))
+		nullableTime(k.LastUsedAt), nullableTime(k.ExpiresAt), nullableTime(k.RevokedAt))
 	if isUniqueError(err) {
 		return ErrConflict
 	}
@@ -249,11 +324,69 @@ func UpdateClientKey(ctx context.Context, tx *sql.Tx, id string, enabled *bool, 
 	}
 	sets = append(sets, "updated_at=?")
 	args = append(args, formatTime(at), id)
-	result, err := tx.ExecContext(ctx, `UPDATE client_keys SET `+strings.Join(sets, ",")+` WHERE id=?`, args...)
+	result, err := tx.ExecContext(ctx, `UPDATE client_keys SET `+strings.Join(sets, ",")+` WHERE id=? AND revoked_at IS NULL`, args...)
 	if err != nil {
 		return err
 	}
-	return requireChanged(result)
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed > 0 {
+		return nil
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM client_keys WHERE id=?`, id).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	return ErrConflict
+}
+
+// RevokeClientKey makes a key permanently unusable while retaining its
+// audit/usage history. Repeating the operation is idempotent.
+func RevokeClientKey(ctx context.Context, tx *sql.Tx, id string, at time.Time) error {
+	return revokeClientKey(ctx, tx, id, at, false)
+}
+
+// RevokeClientKeyIfActive is the rotation primitive. It fails if another
+// caller already revoked the key, preventing concurrent rotations from
+// producing two active replacements.
+func RevokeClientKeyIfActive(ctx context.Context, tx *sql.Tx, id string, at time.Time) error {
+	return revokeClientKey(ctx, tx, id, at, true)
+}
+
+func revokeClientKey(ctx context.Context, tx *sql.Tx, id string, at time.Time, requireActive bool) error {
+	query := `UPDATE client_keys SET enabled=0,revoked_at=COALESCE(revoked_at,?),updated_at=? WHERE id=?`
+	if requireActive {
+		query += ` AND revoked_at IS NULL`
+	}
+	result, err := tx.ExecContext(ctx, query, formatTime(at), formatTime(at), id)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed > 0 {
+		return nil
+	}
+	var exists int
+	err = tx.QueryRowContext(ctx, `SELECT 1 FROM client_keys WHERE id=?`, id).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if requireActive {
+		return ErrConflict
+	}
+	return nil
 }
 
 func boolInt(value bool) int {

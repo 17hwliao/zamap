@@ -198,8 +198,22 @@ func findBlock(text, id string) (block, bool, error) {
 	return block{
 		start: first,
 		end:   endAt + len(end),
-		body:  strings.TrimSpace(text[bodyStart:endAt]),
+		body:  blockBody(text[bodyStart:endAt]),
 	}, true, nil
+}
+
+func blockBody(raw string) string {
+	if strings.HasPrefix(raw, "\r\n") {
+		raw = raw[2:]
+	} else if strings.HasPrefix(raw, "\n") || strings.HasPrefix(raw, "\r") {
+		raw = raw[1:]
+	}
+	if strings.HasSuffix(raw, "\r\n") {
+		raw = raw[:len(raw)-2]
+	} else if strings.HasSuffix(raw, "\n") || strings.HasSuffix(raw, "\r") {
+		raw = raw[:len(raw)-1]
+	}
+	return raw
 }
 
 func Preview(env Env, agentID, assetID, content string) (Change, error) {
@@ -319,13 +333,14 @@ func applyBlock(before, assetID, content string) (string, error) {
 
 func removeBlock(text string, found block) string {
 	start, end := found.start, found.end
-	if start > 0 && text[start-1] == '\n' {
+	if start >= 2 && text[start-2:start] == "\r\n" {
+		start -= 2
+	} else if start > 0 && (text[start-1] == '\n' || text[start-1] == '\r') {
 		start--
 	}
-	if end < len(text) && text[end] == '\r' {
-		end++
-	}
-	if end < len(text) && text[end] == '\n' {
+	if end+1 < len(text) && text[end:end+2] == "\r\n" {
+		end += 2
+	} else if end < len(text) && (text[end] == '\n' || text[end] == '\r') {
 		end++
 	}
 	return text[:start] + text[end:]

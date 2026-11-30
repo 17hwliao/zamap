@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
 	"unicode/utf8"
 
@@ -316,36 +317,41 @@ func (r *Reconciler) Reconcile(ctx context.Context, before time.Time, limit int)
 		return 0, err
 	}
 	completed := 0
+	var failures []error
 	for _, candidate := range candidates {
-		value := candidate.Reservation
-		if candidate.AttemptStarted || candidate.ForwardedRunes > 0 {
-			result, err := r.quota.Settle(ctx, value.TenantID, value.ID, value.Version, value.ReservedUnits, value.ReservedUnits)
-			if err != nil {
-				return completed, err
-			}
-			if result.ReleasedUnits > value.ReservedUnits {
-				return completed, domainError(CodeStateInvalid)
-			}
-			if _, err := r.records.MarkSettled(ctx, value.TenantID, value.ID, value.Version, value.ReservedUnits-result.ReleasedUnits, result.ReleasedUnits, false, "estimated"); err != nil {
-				return completed, err
-			}
-		} else {
-			applied, err := r.quota.ReserveApplied(ctx, value.TenantID, value.ID)
-			if err != nil {
-				return completed, err
-			}
-			if applied {
-				if _, err := r.quota.Cancel(ctx, value.TenantID, value.ID, value.Version, value.ReservedUnits); err != nil {
-					return completed, err
-				}
-			}
-			if _, err := r.records.MarkCancelled(ctx, value.TenantID, value.ID, value.Version); err != nil {
-				return completed, err
-			}
+		if err := r.reconcileCandidate(ctx, candidate); err != nil {
+			failures = append(failures, fmt.Errorf("reservation %s: %w", candidate.Reservation.ID, err))
+			continue
 		}
 		completed++
 	}
-	return completed, nil
+	return completed, errors.Join(failures...)
+}
+
+func (r *Reconciler) reconcileCandidate(ctx context.Context, candidate ReconcileCandidate) error {
+	value := candidate.Reservation
+	if candidate.AttemptStarted || candidate.ForwardedRunes > 0 {
+		result, err := r.quota.Settle(ctx, value.TenantID, value.ID, value.Version, value.ReservedUnits, value.ReservedUnits)
+		if err != nil {
+			return err
+		}
+		if result.ReleasedUnits > value.ReservedUnits {
+			return domainError(CodeStateInvalid)
+		}
+		_, err = r.records.MarkSettled(ctx, value.TenantID, value.ID, value.Version, value.ReservedUnits-result.ReleasedUnits, result.ReleasedUnits, false, "estimated")
+		return err
+	}
+	applied, err := r.quota.ReserveApplied(ctx, value.TenantID, value.ID)
+	if err != nil {
+		return err
+	}
+	if applied {
+		if _, err := r.quota.Cancel(ctx, value.TenantID, value.ID, value.Version, value.ReservedUnits); err != nil {
+			return err
+		}
+	}
+	_, err = r.records.MarkCancelled(ctx, value.TenantID, value.ID, value.Version)
+	return err
 }
 
 // OutputLimit bounds upstream generation as well as the forwarded text. Quota

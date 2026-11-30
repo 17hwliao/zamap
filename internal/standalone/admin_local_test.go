@@ -81,6 +81,28 @@ func TestRequireAdminTokenKeepsExplicitAuthentication(t *testing.T) {
 	admin.must(http.MethodGet, "/admin/state", nil, http.StatusOK)
 }
 
+func TestAdminRejectsNonLoopbackHostHeader(t *testing.T) {
+	app := newApp(t, t.TempDir())
+	defer app.Close(context.Background())
+	handler := app.AdminHandler()
+
+	blocked := httptest.NewRequest(http.MethodGet, "http://attacker.example/admin/", nil)
+	blocked.RemoteAddr = "127.0.0.1:54321"
+	blockedRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(blockedRecorder, blocked)
+	if blockedRecorder.Code != http.StatusForbidden {
+		t.Fatalf("rebinding host status=%d body=%s", blockedRecorder.Code, blockedRecorder.Body.String())
+	}
+
+	allowed := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18081/admin/", nil)
+	allowed.RemoteAddr = "127.0.0.1:54321"
+	allowedRecorder := httptest.NewRecorder()
+	handler.ServeHTTP(allowedRecorder, allowed)
+	if allowedRecorder.Code != http.StatusOK {
+		t.Fatalf("loopback host status=%d body=%s", allowedRecorder.Code, allowedRecorder.Body.String())
+	}
+}
+
 func TestDataPlaneRootRedirectsLocalBrowserToApp(t *testing.T) {
 	app, err := standalone.New(context.Background(), standalone.Config{
 		DataDir:   t.TempDir(),

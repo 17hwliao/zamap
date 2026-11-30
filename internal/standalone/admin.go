@@ -58,6 +58,10 @@ func (s *adminService) takeLocalKeyOnce() string {
 }
 
 func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if !adminHostAllowed(r.Host) {
+		writeError(w, http.StatusForbidden, "admin_host_forbidden")
+		return
+	}
 	if r.URL.Path == "/" {
 		http.Redirect(w, r, "/admin/", http.StatusFound)
 		return
@@ -194,6 +198,22 @@ func loopbackRequest(r *http.Request) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func adminHostAllowed(hostport string) bool {
+	host := strings.TrimSpace(hostport)
+	if host == "" {
+		return false
+	}
+	if parsed, _, err := net.SplitHostPort(host); err == nil {
+		host = parsed
+	}
+	host = strings.Trim(host, "[]")
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 func (s *adminService) handleState(w http.ResponseWriter, r *http.Request) {
 	s.requireSessionOrWrite(w, r, func(w http.ResponseWriter, r *http.Request, _ adminSession) {
 		if r.Method != http.MethodGet {
@@ -233,6 +253,8 @@ func (s *adminService) handleProviders(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			w.WriteHeader(http.StatusNoContent)
+		case len(parts) == 2 && parts[0] == "workbuddy" && parts[1] == "import-desktop" && r.Method == http.MethodPost:
+			s.importWorkBuddyDesktop(w, r)
 		case len(parts) == 2 && parts[1] == "test" && r.Method == http.MethodPost:
 			s.testProvider(w, r, parts[0])
 		case len(parts) == 2 && parts[1] == "discover" && r.Method == http.MethodPost:
@@ -340,7 +362,7 @@ func (s *adminService) handleClientKeys(w http.ResponseWriter, r *http.Request) 
 				writeOperationError(w, err)
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"id": parts[0], "enabled": false})
+			writeJSON(w, http.StatusOK, map[string]any{"id": parts[0], "enabled": false, "revoked": true})
 		case len(parts) == 2 && parts[1] == "rotate" && r.Method == http.MethodPost:
 			key, plaintext, err := s.app.manager.RotateClientKey(r.Context(), parts[0])
 			if err != nil {
@@ -594,6 +616,27 @@ func (s *adminService) testProvider(w http.ResponseWriter, r *http.Request, id s
 	writeJSON(w, http.StatusOK, result)
 }
 
+func (s *adminService) importWorkBuddyDesktop(w http.ResponseWriter, r *http.Request) {
+	var input WorkBuddyDesktopImportInput
+	if err := decodeJSON(r, &input); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json")
+		return
+	}
+	env := s.app.agentEnv()
+	result, err := s.app.manager.ImportWorkBuddyDesktop(r.Context(), env.LocalAppData, env.Home, input)
+	if err != nil {
+		writeOperationError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"provider": safeProvider(result.Provider),
+		"account":  result.Account,
+		"mask":     result.Mask,
+		"models":   result.Models,
+		"result":   result.Result,
+	})
+}
+
 func (s *adminService) requireSessionOrWrite(w http.ResponseWriter, r *http.Request, next func(http.ResponseWriter, *http.Request, adminSession), mutation bool) {
 	session, ok := s.session(r)
 	if !ok {
@@ -674,7 +717,7 @@ func safeClientKey(k catalog.ClientKey) map[string]any {
 		"id": k.ID, "name": k.Name, "prefix": k.Prefix, "enabled": k.Enabled, "scopes": k.Scopes,
 		"rpm": k.RPM, "daily_requests": k.DailyRequests, "daily_tokens": k.DailyTokens,
 		"model_allowlist": k.ModelAllowlist, "last_used_at": k.LastUsedAt, "expires_at": k.ExpiresAt,
-		"created_at": k.CreatedAt,
+		"created_at": k.CreatedAt, "revoked": k.RevokedAt != nil, "revoked_at": k.RevokedAt,
 	}
 }
 
@@ -739,7 +782,8 @@ func writeOperationError(w http.ResponseWriter, err error) {
 		strings.Contains(err.Error(), "library_kind_unsupported"):
 		writeError(w, http.StatusUnprocessableEntity, stableCode(err))
 	case strings.Contains(err.Error(), "local_models_import_requires_confirm") ||
-		strings.Contains(err.Error(), "local_models_empty"):
+		strings.Contains(err.Error(), "local_models_empty") ||
+		strings.HasPrefix(err.Error(), "workbuddy_"):
 		writeError(w, http.StatusUnprocessableEntity, stableCode(err))
 	case strings.Contains(err.Error(), "requires_confirm"):
 		writeError(w, http.StatusUnprocessableEntity, "chat_test_requires_confirm")

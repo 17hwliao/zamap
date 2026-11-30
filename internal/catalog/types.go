@@ -10,6 +10,8 @@ const (
 	ProviderAgentMesh        = "agentmesh"
 	ProviderOllama           = "ollama"
 	ProviderLMStudio         = "lmstudio"
+	ProviderWorkBuddy        = "workbuddy"
+	ProviderWorkBuddyAI      = "workbuddy-ai"
 
 	AuthBearer = "bearer"
 	AuthNone   = "none"
@@ -73,6 +75,7 @@ type ClientKey struct {
 	UpdatedAt      time.Time  `json:"updated_at"`
 	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	RevokedAt      *time.Time `json:"revoked_at,omitempty"`
 }
 
 type RoutingMember struct {

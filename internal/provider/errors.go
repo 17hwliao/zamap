@@ -3,6 +3,7 @@ package provider
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Stable adapter failure categories. Their wrapped details are intentionally
@@ -12,13 +13,18 @@ var (
 	ErrProtocol = errors.New("provider protocol failure")
 )
 
-// UpstreamStatusError preserves a non-2xx status for routing/cooldown policy
-// while still matching ErrUpstream with errors.Is.
+// UpstreamStatusError preserves a non-2xx status and optional normalized reason
+// code/cooldown hint for routing policy while still matching ErrUpstream.
 type UpstreamStatusError struct {
-	Status int
+	Status   int
+	Code     string
+	Cooldown time.Duration
 }
 
 func (e *UpstreamStatusError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("%s: HTTP %d (%s)", ErrUpstream, e.Status, e.Code)
+	}
 	return fmt.Sprintf("%s: HTTP %d", ErrUpstream, e.Status)
 }
 
@@ -30,4 +36,20 @@ func UpstreamStatus(err error) (int, bool) {
 		return status.Status, true
 	}
 	return 0, false
+}
+
+func UpstreamCode(err error) string {
+	var status *UpstreamStatusError
+	if errors.As(err, &status) {
+		return status.Code
+	}
+	return ""
+}
+
+func UpstreamCooldown(err error) time.Duration {
+	var status *UpstreamStatusError
+	if errors.As(err, &status) {
+		return status.Cooldown
+	}
+	return 0
 }

@@ -15,16 +15,24 @@ import (
 	"agentmesh/internal/privacy"
 	"agentmesh/internal/provider"
 	"agentmesh/internal/provider/ark"
+	"agentmesh/internal/provider/workbuddy"
 	"agentmesh/internal/providerconfig"
 	"agentmesh/internal/router"
 	"agentmesh/internal/secrets"
 )
 
+type QuotaFetcher interface {
+	FetchQuota(context.Context) (workbuddy.QuotaSummary, error)
+}
+
 type ProviderView struct {
-	Catalog catalog.Provider
-	Adapter provider.Provider
-	Mask    string
-	Error   string
+	Catalog     catalog.Provider
+	Adapter     provider.Provider
+	Quota       QuotaFetcher
+	Mask        string
+	Error       string
+	CredID      string
+	CredVersion int
 }
 
 type ModelView struct {
@@ -63,13 +71,32 @@ type Manager struct {
 
 	cooldownMu sync.RWMutex
 	cooldowns  map[string]time.Time
+
+	wbRuntime *workbuddy.RuntimeStore
+
+	quotaMu         sync.Mutex
+	quotaEpochs     map[string]uint64
+	quotaCache      map[string]cachedProviderQuota
+	quotaInflight   map[string]*inflightQuota
+	quotaCacheTTL   time.Duration
+	quotaRefreshMin time.Duration
 }
 
 func NewManager(store *catalog.Store, keyring *secrets.Keyring) *Manager {
 	m := &Manager{
-		store: store, keyring: keyring,
-		usage: map[string]*keyUsageWindow{}, cooldowns: map[string]time.Time{},
+		store:           store,
+		keyring:         keyring,
+		usage:           map[string]*keyUsageWindow{},
+		cooldowns:       map[string]time.Time{},
+		quotaEpochs:     map[string]uint64{},
+		quotaCache:      map[string]cachedProviderQuota{},
+		quotaInflight:   map[string]*inflightQuota{},
+		quotaCacheTTL:   60 * time.Second,
+		quotaRefreshMin: 5 * time.Second,
 	}
+	m.wbRuntime = workbuddy.NewRuntimeStore(func(providerID, credentialID string, providerRevision, credentialVersion int, updated workbuddy.Credentials) (int, bool) {
+		return m.persistRefreshedWorkBuddyCredential(providerID, credentialID, providerRevision, credentialVersion, updated)
+	})
 	m.repair.Store("")
 	m.loadCooldowns(context.Background())
 	m.loadUsageCounters(context.Background())
@@ -91,6 +118,18 @@ func (m *Manager) Repair() string {
 	return value
 }
 
+func (m *Manager) activateSnapshot(snapshot *Snapshot) {
+	m.current.Store(snapshot)
+	m.repair.Store("")
+	if m.wbRuntime != nil && snapshot != nil {
+		for _, pv := range snapshot.Providers {
+			if workbuddy.IsWorkBuddyKind(pv.Catalog.Kind) {
+				m.wbRuntime.ObserveActivation(pv.Catalog.ID, pv.Catalog.Revision, pv.CredID, pv.CredVersion)
+			}
+		}
+	}
+}
+
 func (m *Manager) Reload(ctx context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -99,17 +138,20 @@ func (m *Manager) Reload(ctx context.Context) error {
 		m.repair.Store("catalog_read_failed")
 		return err
 	}
-	snapshot, err := BuildSnapshot(data, m.keyring)
+	snapshot, err := BuildSnapshotWithRuntime(data, m.keyring, m.wbRuntime)
 	if err != nil {
 		m.repair.Store("snapshot_invalid")
 		return err
 	}
-	m.current.Store(snapshot)
-	m.repair.Store("")
+	m.activateSnapshot(snapshot)
 	return nil
 }
 
 func (m *Manager) mutate(ctx context.Context, fn func(context.Context, *sql.Tx) error) error {
+	return m.mutateWithPostCommit(ctx, fn, nil)
+}
+
+func (m *Manager) mutateWithPostCommit(ctx context.Context, fn func(context.Context, *sql.Tx) error, afterCommit func()) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	tx, err := m.store.DB.BeginTx(ctx, nil)
@@ -129,7 +171,7 @@ func (m *Manager) mutate(ctx context.Context, fn func(context.Context, *sql.Tx) 
 		_ = tx.Rollback()
 		return err
 	}
-	snapshot, err := BuildSnapshot(data, m.keyring)
+	snapshot, err := BuildSnapshotWithRuntime(data, m.keyring, m.wbRuntime)
 	if err != nil {
 		_ = tx.Rollback()
 		m.repair.Store("candidate_snapshot_invalid")
@@ -138,12 +180,18 @@ func (m *Manager) mutate(ctx context.Context, fn func(context.Context, *sql.Tx) 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	m.current.Store(snapshot)
-	m.repair.Store("")
+	if afterCommit != nil {
+		afterCommit()
+	}
+	m.activateSnapshot(snapshot)
 	return nil
 }
 
 func BuildSnapshot(data catalog.SnapshotData, keyring *secrets.Keyring) (*Snapshot, error) {
+	return BuildSnapshotWithRuntime(data, keyring, nil)
+}
+
+func BuildSnapshotWithRuntime(data catalog.SnapshotData, keyring *secrets.Keyring, wbRuntime *workbuddy.RuntimeStore) (*Snapshot, error) {
 	snapshot := &Snapshot{
 		Generation:  data.Generation,
 		Models:      map[string]ModelView{},
@@ -156,6 +204,8 @@ func BuildSnapshot(data catalog.SnapshotData, keyring *secrets.Keyring) (*Snapsh
 		view := ProviderView{Catalog: p}
 		if credential, ok := data.Credentials[p.ID]; ok {
 			view.Mask = credential.Mask
+			view.CredID = credential.ID
+			view.CredVersion = credential.Version
 		}
 		providers[p.ID] = &view
 		snapshot.Providers = append(snapshot.Providers, view)
@@ -176,7 +226,8 @@ func BuildSnapshot(data catalog.SnapshotData, keyring *secrets.Keyring) (*Snapsh
 			continue
 		}
 		models := modelsForProvider(data.Models, p.Catalog.ID)
-		if len(models) == 0 {
+		isWB := workbuddy.IsWorkBuddyKind(p.Catalog.Kind)
+		if len(models) == 0 && !isWB {
 			continue
 		}
 		credential, exists := data.Credentials[p.Catalog.ID]
@@ -203,12 +254,35 @@ func BuildSnapshot(data catalog.SnapshotData, keyring *secrets.Keyring) (*Snapsh
 			privateAlias := fmt.Sprintf("model_%d", index)
 			aliases[privateAlias] = model.UpstreamID
 			publicToPrivate[model.PublicID] = privateAlias
-			if model.Vision {
+			if model.Vision && !(isWB && workbuddy.ForceTextOnly(p.Catalog.Kind, model.UpstreamID)) {
 				vision = append(vision, privateAlias)
 			}
 			if model.Tools {
 				tools = append(tools, privateAlias)
 			}
+		}
+		if isWB {
+			wbAdapter, err := workbuddy.New(workbuddy.Config{
+				ProviderID:        p.Catalog.ID,
+				ProviderRevision:  p.Catalog.Revision,
+				CredentialID:      credential.ID,
+				CredentialVersion: credential.Version,
+				Site:              p.Catalog.Kind,
+				BaseURL:           p.Catalog.BaseURL,
+				RawCredential:     apiKey,
+				Models:            aliases,
+				VisionModels:      vision,
+				ToolModels:        tools,
+				Runtime:           wbRuntime,
+			}, providerHTTPClient(p.Catalog, 60*time.Second))
+			if err != nil {
+				return nil, fmt.Errorf("invalid provider %s: %w", p.Catalog.Slug, err)
+			}
+			p.Quota = wbAdapter
+			if len(models) > 0 {
+				p.Adapter = routedAdapter{Provider: wbAdapter, name: p.Catalog.Slug, publicToPrivate: publicToPrivate}
+			}
+			continue
 		}
 		adapter, err := ark.New(ark.Config{
 			BaseURL:      p.Catalog.BaseURL,
@@ -231,13 +305,23 @@ func BuildSnapshot(data catalog.SnapshotData, keyring *secrets.Keyring) (*Snapsh
 			if model.ProviderID != p.Catalog.ID || !model.Enabled || model.Stale || p.Adapter == nil {
 				continue
 			}
+			if workbuddy.IsWorkBuddyKind(p.Catalog.Kind) && workbuddy.ForceTextOnly(p.Catalog.Kind, model.UpstreamID) {
+				model.Vision = false
+			}
 			view := ModelView{Catalog: model, Provider: p}
 			snapshot.Models[model.PublicID] = view
 			snapshot.ModelList = append(snapshot.ModelList, model.PublicID)
 		}
 	}
 	sort.Strings(snapshot.ModelList)
-	snapshot.AllModels = append([]catalog.Model(nil), data.Models...)
+	allModels := make([]catalog.Model, len(data.Models))
+	copy(allModels, data.Models)
+	for i := range allModels {
+		if pv := providers[allModels[i].ProviderID]; pv != nil && workbuddy.IsWorkBuddyKind(pv.Catalog.Kind) && workbuddy.ForceTextOnly(pv.Catalog.Kind, allModels[i].UpstreamID) {
+			allModels[i].Vision = false
+		}
+	}
+	snapshot.AllModels = allModels
 	for _, key := range data.Keys {
 		snapshot.Keys = append(snapshot.Keys, key)
 		snapshot.KeyByID[key.ID] = key
@@ -316,12 +400,16 @@ type runtimeProvider struct {
 	manager    *Manager
 	providerID string
 	model      string
+	lastErr    *error
 }
 
 func (p *runtimeProvider) Stream(ctx context.Context, request provider.ChatRequest, emit provider.Emit) error {
 	request.Model = p.model
 	err := p.Provider.Stream(ctx, request, emit)
 	if err != nil {
+		if p.lastErr != nil {
+			*p.lastErr = err
+		}
 		p.manager.recordCooldown(p.providerID, p.model, err)
 		return err
 	}
@@ -368,6 +456,14 @@ type trackedStreamer struct {
 	manager  *Manager
 	keyID    string
 	model    string
+	lastErr  *error
+}
+
+func (s *trackedStreamer) LastUpstreamError() error {
+	if s == nil || s.lastErr == nil {
+		return nil
+	}
+	return *s.lastErr
 }
 
 func (s *trackedStreamer) Stream(ctx context.Context, request provider.ChatRequest, emit provider.Emit) error {
@@ -427,6 +523,7 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 	if len(models) == 0 {
 		return nil, false
 	}
+	var lastAttemptErr error
 	providers := make([]provider.Provider, 0, len(models))
 	for _, item := range models {
 		if item.Provider.Adapter == nil || r.manager.cooldownActive(item.Provider.Catalog.ID, item.Catalog.PublicID) {
@@ -435,6 +532,7 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 		providers = append(providers, &runtimeProvider{
 			Provider: item.Provider.Adapter, manager: r.manager,
 			providerID: item.Provider.Catalog.ID, model: item.Catalog.PublicID,
+			lastErr: &lastAttemptErr,
 		})
 	}
 	if len(providers) == 0 {
@@ -444,6 +542,7 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 	return &trackedStreamer{
 		inner: router.NewWithObserver(providers, recorder), recorder: recorder,
 		manager: r.manager, keyID: tenantID, model: model,
+		lastErr: &lastAttemptErr,
 	}, true
 }
 
@@ -491,6 +590,9 @@ func (s *Snapshot) routeModels(model string) []ModelView {
 		return []ModelView{view}
 	}
 	group, ok := s.Groups[model]
+	if !ok && strings.HasPrefix(model, "group/") {
+		group, ok = s.Groups[strings.TrimPrefix(model, "group/")]
+	}
 	if !ok {
 		return nil
 	}
@@ -520,9 +622,17 @@ func modelAllowed(key catalog.ClientKey, model string) bool {
 	if len(key.ModelAllowlist) == 0 {
 		return true
 	}
+	candidates := []string{model}
+	if strings.HasPrefix(model, "group/") {
+		candidates = append(candidates, strings.TrimPrefix(model, "group/"))
+	} else if !strings.Contains(model, "/") {
+		candidates = append(candidates, "group/"+model)
+	}
 	for _, allowed := range key.ModelAllowlist {
-		if allowed == model || (strings.HasSuffix(allowed, "/*") && strings.HasPrefix(model, strings.TrimSuffix(allowed, "*"))) {
-			return true
+		for _, cand := range candidates {
+			if allowed == cand || (strings.HasSuffix(allowed, "/*") && strings.HasPrefix(cand, strings.TrimSuffix(allowed, "*"))) {
+				return true
+			}
 		}
 	}
 	return false
@@ -538,7 +648,7 @@ func (m *Manager) authenticate(prefix string, digest []byte) (catalog.ClientKey,
 		return catalog.ClientKey{}, false
 	}
 	key, ok := snapshot.KeyByPrefix[prefix]
-	if !ok || !key.Enabled || len(key.Hash) != len(digest) {
+	if !ok || !key.Enabled || key.RevokedAt != nil || len(key.Hash) != len(digest) {
 		return catalog.ClientKey{}, false
 	}
 	var diff byte

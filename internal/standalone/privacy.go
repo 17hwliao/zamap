@@ -13,10 +13,11 @@ import (
 
 	"agentmesh/internal/identity"
 	"agentmesh/internal/privacy"
+	"agentmesh/internal/provider"
 )
 
 const (
-	privacyRequestBodyLimit = 8 << 20
+	privacyRequestBodyLimit = provider.MaxAgentBodyBytes
 	privacyTestTextLimit    = 64 << 10
 )
 

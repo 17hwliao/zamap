@@ -18,6 +18,8 @@ import (
 
 	"agentmesh/internal/catalog"
 	"agentmesh/internal/localmodels"
+	"agentmesh/internal/provider"
+	"agentmesh/internal/provider/workbuddy"
 	"agentmesh/internal/providerconfig"
 )
 
@@ -95,6 +97,17 @@ func (m *Manager) UpdateProvider(ctx context.Context, id string, input ProviderI
 	if !found {
 		return catalog.Provider{}, catalog.ErrNotFound
 	}
+	expectedRevision := 0
+	hasExpectedRevision := input.Revision != nil
+	if hasExpectedRevision {
+		expectedRevision = *input.Revision
+		if expectedRevision <= 0 {
+			return catalog.Provider{}, errors.New("provider_revision_invalid")
+		}
+		if expectedRevision != current.Revision {
+			return catalog.Provider{}, catalog.ErrConflict
+		}
+	}
 	if input.Slug != "" && input.Slug != current.Slug {
 		return catalog.Provider{}, errors.New("provider_slug_immutable")
 	}
@@ -123,15 +136,21 @@ func (m *Manager) UpdateProvider(ctx context.Context, id string, input ProviderI
 	}
 	var rotated *catalog.Credential
 	if input.APIKey != "" {
-		credential, err := m.encryptCredential(current.ID, data.Credentials[current.ID], input.APIKey, current.UpdatedAt)
+		credential, err := m.encryptCredential(current.Kind, current.ID, data.Credentials[current.ID], input.APIKey, current.UpdatedAt)
 		if err != nil {
 			return catalog.Provider{}, err
 		}
 		rotated = &credential
 	}
-	err = m.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if err := catalog.UpdateProvider(ctx, tx, current); err != nil {
-			return err
+	err = m.mutateWithPostCommit(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		if hasExpectedRevision {
+			if err := catalog.UpdateProviderCAS(ctx, tx, current, expectedRevision); err != nil {
+				return err
+			}
+		} else {
+			if err := catalog.UpdateProvider(ctx, tx, current); err != nil {
+				return err
+			}
 		}
 		if rotated != nil {
 			if existing, ok := data.Credentials[current.ID]; ok {
@@ -145,14 +164,24 @@ func (m *Manager) UpdateProvider(ctx context.Context, id string, input ProviderI
 			}
 		}
 		return nil
+	}, func() {
+		if rotated != nil && m.wbRuntime != nil {
+			m.wbRuntime.Clear(id)
+		}
+		m.invalidateQuotaCache(id)
 	})
 	return current, err
 }
 
 func (m *Manager) DeleteProvider(ctx context.Context, id string) error {
 	now := time.Now().UTC()
-	return m.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
+	return m.mutateWithPostCommit(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		return catalog.SoftDeleteProvider(ctx, tx, id, now)
+	}, func() {
+		if m.wbRuntime != nil {
+			m.wbRuntime.Clear(id)
+		}
+		m.invalidateQuotaCache(id)
 	})
 }
 
@@ -222,21 +251,63 @@ type DiscoveryResponse struct {
 }
 
 func (m *Manager) DiscoverModels(ctx context.Context, providerID string) (DiscoveryResponse, error) {
-	provider, apiKey, err := m.providerMaterial(ctx, providerID)
+	prov, cred, apiKey, err := m.providerMaterialWithCred(ctx, providerID)
 	if err != nil {
 		return DiscoveryResponse{}, err
 	}
-	models, err := listUpstreamModels(ctx, provider, apiKey)
+	if workbuddy.IsWorkBuddyKind(prov.Kind) {
+		specs, err := m.discoverWorkBuddySpecs(ctx, prov, cred, apiKey)
+		if err != nil {
+			return DiscoveryResponse{}, err
+		}
+		models := make([]string, 0, len(specs))
+		catSpecs := make([]catalog.DiscoveredModelSpec, 0, len(specs))
+		for _, s := range specs {
+			models = append(models, s.ID)
+			catSpecs = append(catSpecs, catalog.DiscoveredModelSpec{
+				UpstreamID:      s.ID,
+				Tools:           s.Tools,
+				Vision:          s.Vision,
+				ForceVisionOff:  workbuddy.ForceTextOnly(prov.Kind, s.ID),
+				MaxOutputTokens: s.MaxOutputTokens,
+			})
+		}
+		var result catalog.DiscoveryResult
+		err = m.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
+			var e error
+			result, e = catalog.UpsertDiscoveredModelSpecs(ctx, tx, prov.ID, prov.Slug, catSpecs, time.Now().UTC())
+			return e
+		})
+		return DiscoveryResponse{Models: models, Result: result}, err
+	}
+	models, err := listUpstreamModels(ctx, prov, apiKey)
 	if err != nil {
 		return DiscoveryResponse{}, err
 	}
 	var result catalog.DiscoveryResult
 	err = m.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		var e error
-		result, e = catalog.UpsertDiscoveredModels(ctx, tx, provider.ID, provider.Slug, models, time.Now().UTC())
+		result, e = catalog.UpsertDiscoveredModels(ctx, tx, prov.ID, prov.Slug, models, time.Now().UTC())
 		return e
 	})
 	return DiscoveryResponse{Models: models, Result: result}, err
+}
+
+func (m *Manager) discoverWorkBuddySpecs(ctx context.Context, prov catalog.Provider, cred catalog.Credential, apiKey string) ([]workbuddy.ModelSpec, error) {
+	wbAdapter, err := workbuddy.New(workbuddy.Config{
+		ProviderID:        prov.ID,
+		ProviderRevision:  prov.Revision,
+		CredentialID:      cred.ID,
+		CredentialVersion: cred.Version,
+		Site:              prov.Kind,
+		BaseURL:           prov.BaseURL,
+		RawCredential:     apiKey,
+		Runtime:           m.wbRuntime,
+	}, providerHTTPClient(prov, 20*time.Second))
+	if err != nil {
+		return nil, err
+	}
+	return wbAdapter.DiscoverModels(ctx)
 }
 
 type ProviderTestResult struct {
@@ -248,14 +319,26 @@ type ProviderTestResult struct {
 }
 
 func (m *Manager) TestProvider(ctx context.Context, providerID, kind, modelName string, confirm bool) (ProviderTestResult, error) {
-	provider, apiKey, err := m.providerMaterial(ctx, providerID)
+	prov, cred, apiKey, err := m.providerMaterialWithCred(ctx, providerID)
 	if err != nil {
 		return ProviderTestResult{}, err
 	}
 	start := time.Now()
 	switch kind {
 	case "models", "":
-		models, err := listUpstreamModels(ctx, provider, apiKey)
+		if workbuddy.IsWorkBuddyKind(prov.Kind) {
+			specs, err := m.discoverWorkBuddySpecs(ctx, prov, cred, apiKey)
+			status := 200
+			if err != nil {
+				if st, ok := provider.UpstreamStatus(err); ok {
+					status = st
+				} else {
+					status = 502
+				}
+			}
+			return ProviderTestResult{Kind: "models", Status: status, OK: err == nil, Models: len(specs), LatencyMS: time.Since(start).Milliseconds()}, err
+		}
+		models, err := listUpstreamModels(ctx, prov, apiKey)
 		result := ProviderTestResult{Kind: "models", Status: 200, OK: err == nil, Models: len(models), LatencyMS: time.Since(start).Milliseconds()}
 		if err != nil {
 			result.Status = 502
@@ -265,20 +348,61 @@ func (m *Manager) TestProvider(ctx context.Context, providerID, kind, modelName 
 		if !confirm {
 			return ProviderTestResult{}, errors.New("chat_test_requires_confirm")
 		}
+		if workbuddy.IsWorkBuddyKind(prov.Kind) {
+			if strings.TrimSpace(modelName) == "" {
+				specs, e := m.discoverWorkBuddySpecs(ctx, prov, cred, apiKey)
+				if e != nil || len(specs) == 0 {
+					return ProviderTestResult{}, errors.New("chat_test_model_required")
+				}
+				modelName = specs[0].ID
+			}
+			upstream, _ := m.modelForTest(ctx, providerID, modelName)
+			status, err := m.testWorkBuddyChat(ctx, prov, cred, apiKey, upstream)
+			return ProviderTestResult{Kind: "chat", Status: status, OK: err == nil, LatencyMS: time.Since(start).Milliseconds()}, err
+		}
 		if strings.TrimSpace(modelName) == "" {
-			models, e := listUpstreamModels(ctx, provider, apiKey)
+			models, e := listUpstreamModels(ctx, prov, apiKey)
 			if e != nil || len(models) == 0 {
 				return ProviderTestResult{}, errors.New("chat_test_model_required")
 			}
 			modelName = models[0]
 		}
 		upstream, _ := m.modelForTest(ctx, providerID, modelName)
-		status, err := testChat(ctx, provider, apiKey, upstream)
+		status, err := testChat(ctx, prov, apiKey, upstream)
 		result := ProviderTestResult{Kind: "chat", Status: status, OK: err == nil, LatencyMS: time.Since(start).Milliseconds()}
 		return result, err
 	default:
 		return ProviderTestResult{}, errors.New("invalid_test_kind")
 	}
+}
+
+func (m *Manager) testWorkBuddyChat(ctx context.Context, prov catalog.Provider, cred catalog.Credential, apiKey, upstreamModel string) (int, error) {
+	wbAdapter, err := workbuddy.New(workbuddy.Config{
+		ProviderID:        prov.ID,
+		ProviderRevision:  prov.Revision,
+		CredentialID:      cred.ID,
+		CredentialVersion: cred.Version,
+		Site:              prov.Kind,
+		BaseURL:           prov.BaseURL,
+		RawCredential:     apiKey,
+		Models:            map[string]string{"probe": upstreamModel},
+		Runtime:           m.wbRuntime,
+	}, providerHTTPClient(prov, 30*time.Second))
+	if err != nil {
+		return 0, err
+	}
+	err = wbAdapter.Stream(ctx, provider.ChatRequest{
+		Model:     "probe",
+		MaxTokens: 16,
+		Messages:  []provider.Message{{Role: "user", Content: "Reply with OK."}},
+	}, func(provider.Chunk) error { return nil })
+	if err != nil {
+		if st, ok := provider.UpstreamStatus(err); ok {
+			return st, err
+		}
+		return http.StatusBadGateway, err
+	}
+	return http.StatusOK, nil
 }
 
 func (m *Manager) CreateClientKey(ctx context.Context, input ClientKeyInput) (catalog.ClientKey, string, error) {
@@ -331,8 +455,10 @@ func (m *Manager) UpdateClientKey(ctx context.Context, id string, input ClientKe
 }
 
 func (m *Manager) DeleteClientKey(ctx context.Context, id string) error {
-	enabled := false
-	return m.UpdateClientKey(ctx, id, ClientKeyInput{Enabled: &enabled})
+	now := time.Now().UTC()
+	return m.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
+		return catalog.RevokeClientKey(ctx, tx, id, now)
+	})
 }
 
 func (m *Manager) RotateClientKey(ctx context.Context, id string) (catalog.ClientKey, string, error) {
@@ -351,6 +477,9 @@ func (m *Manager) RotateClientKey(ctx context.Context, id string) (catalog.Clien
 	if !found {
 		return catalog.ClientKey{}, "", catalog.ErrNotFound
 	}
+	if current.RevokedAt != nil {
+		return catalog.ClientKey{}, "", catalog.ErrConflict
+	}
 	plain, err := randomToken("agm_")
 	if err != nil {
 		return catalog.ClientKey{}, "", err
@@ -367,8 +496,7 @@ func (m *Manager) RotateClientKey(ctx context.Context, id string) (catalog.Clien
 	next.UpdatedAt = now
 	next.LastUsedAt = nil
 	err = m.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		disabled := false
-		if err := catalog.UpdateClientKey(ctx, tx, current.ID, &disabled, nil, nil, nil, nil, nil, now); err != nil {
+		if err := catalog.RevokeClientKeyIfActive(ctx, tx, current.ID, now); err != nil {
 			return err
 		}
 		return catalog.InsertClientKey(ctx, tx, next)
@@ -396,6 +524,17 @@ func (m *Manager) providerRecord(input ProviderInput, now time.Time, id string, 
 	if p.Kind == "" {
 		p.Kind = catalog.ProviderOpenAICompatible
 	}
+	if workbuddy.IsWorkBuddyKind(p.Kind) {
+		if p.Slug == "" {
+			p.Slug = p.Kind
+		}
+		if p.Name == "" {
+			p.Name = workbuddy.DisplaySiteName(p.Kind)
+		}
+		if p.BaseURL == "" {
+			p.BaseURL = workbuddy.DefaultEndpoint(p.Kind)
+		}
+	}
 	if p.AuthType == "" {
 		p.AuthType = catalog.AuthBearer
 	}
@@ -411,14 +550,14 @@ func (m *Manager) providerRecord(input ProviderInput, now time.Time, id string, 
 	if p.AuthType == catalog.AuthNone {
 		return p, nil, nil
 	}
-	credential, err := m.encryptCredential(p.ID, catalog.Credential{}, input.APIKey, now)
+	credential, err := m.encryptCredential(p.Kind, p.ID, catalog.Credential{}, input.APIKey, now)
 	if err != nil {
 		return catalog.Provider{}, nil, err
 	}
 	return p, &credential, nil
 }
 
-func (m *Manager) encryptCredential(providerID string, existing catalog.Credential, apiKey string, now time.Time) (catalog.Credential, error) {
+func (m *Manager) encryptCredential(kind, providerID string, existing catalog.Credential, apiKey string, now time.Time) (catalog.Credential, error) {
 	if strings.TrimSpace(apiKey) == "" {
 		return catalog.Credential{}, errors.New("provider_api_key_required")
 	}
@@ -435,7 +574,11 @@ func (m *Manager) encryptCredential(providerID string, existing catalog.Credenti
 		return catalog.Credential{}, err
 	}
 	mask := "****"
-	if len(apiKey) >= 4 {
+	if workbuddy.IsWorkBuddyKind(kind) {
+		if wbCred, parseErr := workbuddy.ParseCredentials(apiKey); parseErr == nil {
+			mask = wbCred.Mask()
+		}
+	} else if len(apiKey) >= 4 {
 		mask += apiKey[len(apiKey)-4:]
 	}
 	return catalog.Credential{
@@ -450,9 +593,14 @@ func (m *Manager) hasCredential(data catalog.SnapshotData, providerID string) bo
 }
 
 func (m *Manager) providerMaterial(ctx context.Context, providerID string) (catalog.Provider, string, error) {
+	prov, _, plain, err := m.providerMaterialWithCred(ctx, providerID)
+	return prov, plain, err
+}
+
+func (m *Manager) providerMaterialWithCred(ctx context.Context, providerID string) (catalog.Provider, catalog.Credential, string, error) {
 	data, err := m.loadData(ctx)
 	if err != nil {
-		return catalog.Provider{}, "", err
+		return catalog.Provider{}, catalog.Credential{}, "", err
 	}
 	var provider catalog.Provider
 	found := false
@@ -463,20 +611,20 @@ func (m *Manager) providerMaterial(ctx context.Context, providerID string) (cata
 		}
 	}
 	if !found {
-		return catalog.Provider{}, "", catalog.ErrNotFound
+		return catalog.Provider{}, catalog.Credential{}, "", catalog.ErrNotFound
 	}
 	if provider.AuthType == catalog.AuthNone {
-		return provider, "", nil
+		return provider, catalog.Credential{}, "", nil
 	}
 	credential, ok := data.Credentials[providerID]
 	if !ok {
-		return catalog.Provider{}, "", errors.New("provider_credential_missing")
+		return catalog.Provider{}, catalog.Credential{}, "", errors.New("provider_credential_missing")
 	}
 	plain, err := m.keyring.Decrypt(credential.Ciphertext, credential.Nonce, credential.KeyID, credentialAAD(provider.ID, credential.ID, credential.Version))
 	if err != nil {
-		return catalog.Provider{}, "", errors.New("provider_credential_unreadable")
+		return catalog.Provider{}, catalog.Credential{}, "", errors.New("provider_credential_unreadable")
 	}
-	return provider, string(plain), nil
+	return provider, credential, string(plain), nil
 }
 
 func validateProvider(p catalog.Provider, apiKey string, hasCredential bool) error {
@@ -487,11 +635,26 @@ func validateProvider(p catalog.Provider, apiKey string, hasCredential bool) err
 		return errors.New("provider_name_invalid")
 	}
 	if p.Kind != catalog.ProviderOpenAICompatible && p.Kind != catalog.ProviderAgentMesh &&
-		p.Kind != catalog.ProviderOllama && p.Kind != catalog.ProviderLMStudio {
+		p.Kind != catalog.ProviderOllama && p.Kind != catalog.ProviderLMStudio &&
+		!workbuddy.IsWorkBuddyKind(p.Kind) {
 		return errors.New("provider_kind_invalid")
 	}
 	if p.AuthType != catalog.AuthBearer && p.AuthType != catalog.AuthNone {
 		return errors.New("provider_auth_type_invalid")
+	}
+	if workbuddy.IsWorkBuddyKind(p.Kind) {
+		if p.AuthType != catalog.AuthBearer {
+			return errors.New("workbuddy_auth_type_invalid")
+		}
+		if strings.TrimSpace(apiKey) != "" {
+			wbCred, err := workbuddy.ParseCredentials(apiKey)
+			if err != nil {
+				return err
+			}
+			if err := workbuddy.ValidateSiteDomain(p.Kind, wbCred.Domain); err != nil {
+				return err
+			}
+		}
 	}
 	base, err := providerconfig.BaseURL(p.BaseURL)
 	if err != nil {

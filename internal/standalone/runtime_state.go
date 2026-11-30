@@ -115,16 +115,55 @@ func (m *Manager) loadUsageCounters(ctx context.Context) {
 	}
 }
 
+func (m *Manager) KeyDailyUsage(keyID string) int {
+	now := time.Now().UTC()
+	m.usageMu.Lock()
+	defer m.usageMu.Unlock()
+	window := m.usageWindow(keyID, now)
+	return window.dayTokens
+}
+
+func (m *Manager) DailyTokenLimit() int {
+	return m.dailyTokenLimit
+}
+
 func (m *Manager) recordCooldown(providerID, model string, err error) {
 	status, hasStatus := provider.UpstreamStatus(err)
+	code := provider.UpstreamCode(err)
+	hintCooldown := provider.UpstreamCooldown(err)
 	var until time.Time
 	reason := "upstream_error"
 	switch {
+	case code == "account_restricted":
+		cd := 6 * time.Hour
+		if hintCooldown > 0 {
+			cd = hintCooldown
+		}
+		until = time.Now().UTC().Add(cd)
+		reason = "account_restricted"
+	case code == "insufficient_quota":
+		cd := 10 * time.Minute
+		if hintCooldown > 0 {
+			cd = hintCooldown
+		}
+		until = time.Now().UTC().Add(cd)
+		reason = "insufficient_quota"
+	case code == "illegal_client_header":
+		cd := 5 * time.Minute
+		if hintCooldown > 0 {
+			cd = hintCooldown
+		}
+		until = time.Now().UTC().Add(cd)
+		reason = "illegal_client_header"
 	case status == 401 || status == 403:
 		until = time.Now().UTC().Add(10 * time.Minute)
 		reason = "credential_rejected"
 	case status == 429:
-		until = time.Now().UTC().Add(time.Minute)
+		cd := time.Minute
+		if hintCooldown > 0 {
+			cd = hintCooldown
+		}
+		until = time.Now().UTC().Add(cd)
 		reason = "rate_limited"
 	case hasStatus && status >= 500:
 		until = time.Now().UTC().Add(30 * time.Second)

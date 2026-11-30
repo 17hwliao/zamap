@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	middlewareBodyLimit    = 8 << 20
+	middlewareBodyLimit    = provider.MaxAgentBodyBytes
 	middlewarePromptLimit  = 8 << 10
 	middlewareMappingLimit = 100
 )

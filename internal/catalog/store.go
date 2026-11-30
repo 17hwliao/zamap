@@ -73,6 +73,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "providers", "tls_insecure", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("catalog migration: %w", err)
 	}
+	if err := s.ensureColumn(ctx, "client_keys", "revoked_at", "TEXT"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO catalog_metadata(key,value) VALUES(?,?)
 		ON CONFLICT(key) DO NOTHING`, MetaGeneration, "0")
 	return err
@@ -218,7 +221,7 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 	}
 	rows.Close()
 
-	rows, err = q.QueryContext(ctx, `SELECT id,name,prefix,hash,scopes,enabled,rpm,daily_requests,daily_tokens,model_allowlist,tenant_id,created_at,updated_at,last_used_at,expires_at
+	rows, err = q.QueryContext(ctx, `SELECT id,name,prefix,hash,scopes,enabled,rpm,daily_requests,daily_tokens,model_allowlist,tenant_id,created_at,updated_at,last_used_at,expires_at,revoked_at
 		FROM client_keys ORDER BY created_at`)
 	if err != nil {
 		return data, err
@@ -228,8 +231,8 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 		var scopes, allowlist string
 		var enabled int
 		var created, updated string
-		var lastUsed, expires sql.NullString
-		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.Hash, &scopes, &enabled, &k.RPM, &k.DailyRequests, &k.DailyTokens, &allowlist, &k.TenantID, &created, &updated, &lastUsed, &expires); err != nil {
+		var lastUsed, expires, revoked sql.NullString
+		if err := rows.Scan(&k.ID, &k.Name, &k.Prefix, &k.Hash, &scopes, &enabled, &k.RPM, &k.DailyRequests, &k.DailyTokens, &allowlist, &k.TenantID, &created, &updated, &lastUsed, &expires, &revoked); err != nil {
 			rows.Close()
 			return data, err
 		}
@@ -245,6 +248,10 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 		if expires.Valid && expires.String != "" {
 			t := parseTime(expires.String)
 			k.ExpiresAt = &t
+		}
+		if revoked.Valid && revoked.String != "" {
+			t := parseTime(revoked.String)
+			k.RevokedAt = &t
 		}
 		data.Keys = append(data.Keys, k)
 	}
@@ -418,7 +425,8 @@ var schemaStatements = []string{
 		created_at TEXT NOT NULL,
 		updated_at TEXT NOT NULL,
 		last_used_at TEXT,
-		expires_at TEXT
+		expires_at TEXT,
+		revoked_at TEXT
 	)`,
 	`CREATE TABLE IF NOT EXISTS routing_groups (
 		name TEXT PRIMARY KEY,

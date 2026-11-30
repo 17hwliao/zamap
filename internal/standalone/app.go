@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"agentmesh/internal/agentconfig"
 	"agentmesh/internal/agentsessions"
 	"agentmesh/internal/catalog"
 	"agentmesh/internal/library"
@@ -38,6 +39,7 @@ type Config struct {
 	IPRequestsPerMinute int
 	MaxBodyBytes        int64
 	DailyTokenLimit     int
+	AgentEnv            agentconfig.Env
 	SessionEnv          agentsessions.Env
 	LibraryEnv          library.Env
 	Stdout              io.Writer
@@ -314,8 +316,7 @@ func ensureLocalKey(ctx context.Context, store *catalog.Store, manager *Manager,
 	now := time.Now().UTC()
 	err = manager.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
 		if rotate && existingID != "" {
-			enabled := false
-			if err := catalog.UpdateClientKey(ctx, tx, existingID, &enabled, nil, nil, nil, nil, nil, now); err != nil && !errors.Is(err, catalog.ErrNotFound) {
+			if err := catalog.RevokeClientKey(ctx, tx, existingID, now); err != nil && !errors.Is(err, catalog.ErrNotFound) {
 				return err
 			}
 		}
@@ -372,4 +373,22 @@ func (a *App) takeLocalKeyOnce() string {
 		return ""
 	}
 	return a.admin.takeLocalKeyOnce()
+}
+
+func (a *App) agentEnv() agentconfig.Env {
+	env := a.cfg.AgentEnv
+	def := agentconfig.DefaultEnv()
+	if strings.TrimSpace(env.Home) == "" {
+		env.Home = def.Home
+	}
+	if strings.TrimSpace(env.AppData) == "" {
+		env.AppData = def.AppData
+	}
+	if strings.TrimSpace(env.LocalAppData) == "" {
+		env.LocalAppData = def.LocalAppData
+	}
+	if strings.TrimSpace(env.CodexHome) == "" {
+		env.CodexHome = def.CodexHome
+	}
+	return env
 }

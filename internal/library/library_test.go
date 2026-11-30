@@ -175,3 +175,54 @@ func TestReparsePointIsRejected(t *testing.T) {
 		t.Fatal("reparse path accepted")
 	}
 }
+
+func TestRollbackPreservesCRLFFileBytes(t *testing.T) {
+	env, home := fixtureEnv(t)
+	dataDir := t.TempDir()
+	path := filepath.Join(home, ".codex", "AGENTS.md")
+	original := "# rules\r\nkeep this line\r\n"
+	if err := os.WriteFile(path, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	result, err := Apply(env, dataDir, AgentCodex, "lib_crlf", "managed\ncontent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := strings.ReplaceAll(readFile(t, path), "\r\n", "\n")
+	written = strings.ReplaceAll(written, "\n", "\r\n")
+	if err := os.WriteFile(path, []byte(written), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(env, dataDir, AgentCodex, "lib_crlf", result.BlockHash, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, path); got != original {
+		t.Fatalf("CRLF rollback = %q, want %q", got, original)
+	}
+}
+
+func TestRollbackHashPreservesBlockWhitespace(t *testing.T) {
+	env, home := fixtureEnv(t)
+	dataDir := t.TempDir()
+	content := "  indented first line\nsecond line with trailing spaces  "
+	result, err := Apply(env, dataDir, AgentCodex, "lib_whitespace", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(env, dataDir, AgentCodex, "lib_whitespace", result.BlockHash, false); err != nil {
+		t.Fatalf("unmodified whitespace block should roll back: %v", err)
+	}
+
+	second, err := Apply(env, dataDir, AgentCodex, "lib_whitespace_edit", content)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".codex", "AGENTS.md")
+	edited := strings.Replace(readFile(t, path), content, content+" ", 1)
+	if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Rollback(env, dataDir, AgentCodex, "lib_whitespace_edit", second.BlockHash, false); err == nil {
+		t.Fatal("manual block edit must still be rejected")
+	}
+}

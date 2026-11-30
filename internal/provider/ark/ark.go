@@ -164,6 +164,9 @@ func (a *Adapter) Stream(ctx context.Context, input provider.ChatRequest, emit p
 	if input.Seed != nil {
 		payload["seed"] = input.Seed
 	}
+	if input.ReasoningEffort != "" {
+		payload["reasoning_effort"] = input.ReasoningEffort
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return provider.ErrProtocol
@@ -188,6 +191,10 @@ func (a *Adapter) Stream(ctx context.Context, input provider.ChatRequest, emit p
 	reader := sse.NewReader(response.Body)
 	usageSeen := false
 	var toolStream provider.ToolStream
+	if input.AgentMode {
+		toolStream.MaxBytes = provider.MaxAgentToolBytes
+		toolStream.MaxCalls = 64
+	}
 	finishReason := ""
 	finishEmitted := false
 	for {
@@ -217,8 +224,10 @@ func (a *Adapter) Stream(ctx context.Context, input provider.ChatRequest, emit p
 		var event struct {
 			Choices []struct {
 				Delta struct {
-					Content   string                   `json:"content"`
-					ToolCalls []provider.ToolCallDelta `json:"tool_calls"`
+					Content          string                   `json:"content"`
+					ReasoningContent string                   `json:"reasoning_content"`
+					Reasoning        string                   `json:"reasoning"`
+					ToolCalls        []provider.ToolCallDelta `json:"tool_calls"`
 				} `json:"delta"`
 				FinishReason string `json:"finish_reason"`
 			} `json:"choices"`
@@ -238,6 +247,17 @@ func (a *Adapter) Stream(ctx context.Context, input provider.ChatRequest, emit p
 		for _, choice := range event.Choices {
 			if choice.FinishReason != "" {
 				finishReason = choice.FinishReason
+			}
+			if input.AgentMode {
+				rDelta := choice.Delta.ReasoningContent
+				if rDelta == "" {
+					rDelta = choice.Delta.Reasoning
+				}
+				if rDelta != "" {
+					if err := emit(provider.Chunk{ReasoningDelta: rDelta}); err != nil {
+						return err
+					}
+				}
 			}
 			if len(choice.Delta.ToolCalls) > 0 {
 				if len(input.Tools) == 0 || toolStream.Add(choice.Delta.ToolCalls) != nil {

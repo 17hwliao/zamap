@@ -664,14 +664,14 @@ const expiredCandidatesSQL = `SELECT ` + reservationColumns + `,
     COALESCE((SELECT SUM(a.forwarded_runes) FROM provider_attempts AS a WHERE a.reservation_id = r.reservation_id), 0)
     FROM quota_reservations AS r
     WHERE r.state IN ('creating', 'reserved', 'expired_pending') AND r.heartbeat_at < ?
-    ORDER BY r.heartbeat_at ASC LIMIT ? FOR UPDATE SKIP LOCKED`
+    ORDER BY r.heartbeat_at ASC, r.reservation_id ASC LIMIT ? FOR UPDATE SKIP LOCKED`
 
 const expiredCandidatesForTenantSQL = `SELECT ` + reservationColumns + `,
     EXISTS (SELECT 1 FROM provider_attempts AS a WHERE a.reservation_id = r.reservation_id),
     COALESCE((SELECT SUM(a.forwarded_runes) FROM provider_attempts AS a WHERE a.reservation_id = r.reservation_id), 0)
     FROM quota_reservations AS r
     WHERE r.tenant_id = ? AND r.state IN ('creating', 'reserved', 'expired_pending') AND r.heartbeat_at < ?
-    ORDER BY r.heartbeat_at ASC LIMIT ? FOR UPDATE SKIP LOCKED`
+    ORDER BY r.heartbeat_at ASC, r.reservation_id ASC LIMIT ? FOR UPDATE SKIP LOCKED`
 
 const markExpiredPendingSQL = `UPDATE quota_reservations
     SET state = 'expired_pending', version = version + 1, heartbeat_at = ?, updated_at = ?

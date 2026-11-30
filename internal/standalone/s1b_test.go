@@ -52,6 +52,8 @@ type s1bClientKey struct {
 	Prefix         string     `json:"prefix"`
 	PlaintextKey   string     `json:"plaintext_key"`
 	Enabled        bool       `json:"enabled"`
+	Revoked        bool       `json:"revoked"`
+	RevokedAt      *time.Time `json:"revoked_at"`
 	RPM            int        `json:"rpm"`
 	DailyRequests  int        `json:"daily_requests"`
 	DailyTokens    int        `json:"daily_tokens"`
@@ -169,6 +171,9 @@ func TestS1BAppKeyIsolationRevocationAndRotation(t *testing.T) {
 	if oldA.Enabled {
 		t.Fatal("old key remained enabled after rotation")
 	}
+	if !oldA.Revoked || oldA.RevokedAt == nil {
+		t.Fatalf("old key was not permanently revoked after rotation: %+v", oldA)
+	}
 	if oldA.PlaintextKey != "" {
 		t.Fatal("old key plaintext leaked through the list")
 	}
@@ -206,6 +211,9 @@ func TestS1BAppKeyIsolationRevocationAndRotation(t *testing.T) {
 	if revokedB.Enabled {
 		t.Fatal("revoked key remained enabled")
 	}
+	if !revokedB.Revoked || revokedB.RevokedAt == nil {
+		t.Fatalf("revoked key did not expose permanent revocation state: %+v", revokedB)
+	}
 	if revokedB.LastUsedAt == nil {
 		t.Fatal("revocation erased the key's last_used_at history")
 	}
@@ -215,6 +223,11 @@ func TestS1BAppKeyIsolationRevocationAndRotation(t *testing.T) {
 	if s1bFindKey(t, keys, deviceA.ID).Enabled {
 		t.Fatal("old device A key was unexpectedly re-enabled")
 	}
+	status, body := env.admin.do(http.MethodPatch, "/admin/client-keys/"+deviceB.ID, map[string]any{"enabled": true})
+	if status != http.StatusConflict {
+		t.Fatalf("re-enable revoked key status=%d body=%s, want 409", status, body)
+	}
+	s1bChat(t, env, "revoked device B after re-enable attempt", deviceB.PlaintextKey, http.StatusUnauthorized)
 }
 
 func TestS1BClientKeyMetadataAndDailyRequestLimit(t *testing.T) {

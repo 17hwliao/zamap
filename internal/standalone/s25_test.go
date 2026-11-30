@@ -61,7 +61,7 @@ func TestS25ResponsesSubset(t *testing.T) {
 		t.Fatalf("bad response SSE: status=%d body=%s", streamResponse.StatusCode, streamRaw)
 	}
 
-	unsupported := `{"model":"responses/mock-small","input":"hello","tools":[]}`
+	unsupported := `{"model":"responses/mock-small","input":"hello","previous_response_id":"resp_prev"}`
 	request, _ = http.NewRequest(http.MethodPost, dataServer.URL+"/v1/responses", strings.NewReader(unsupported))
 	request.Header.Set("Authorization", "Bearer "+key)
 	request.Header.Set("Content-Type", "application/json")
@@ -72,7 +72,7 @@ func TestS25ResponsesSubset(t *testing.T) {
 	defer unsupportedResponse.Body.Close()
 	unsupportedRaw, _ := io.ReadAll(unsupportedResponse.Body)
 	if unsupportedResponse.StatusCode != http.StatusUnprocessableEntity ||
-		!bytes.Contains(unsupportedRaw, []byte("unsupported_response_field:tools")) {
+		!bytes.Contains(unsupportedRaw, []byte("unsupported_response_field:previous_response_id")) {
 		t.Fatalf("unsupported fields were not rejected: %d %s", unsupportedResponse.StatusCode, unsupportedRaw)
 	}
 }

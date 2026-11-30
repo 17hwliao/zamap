@@ -24,8 +24,8 @@ var adapters = []*adapter{
 		verify: verifyClaudeCode,
 	},
 	{
-		id: "codex", name: "Codex", protocol: "openai-chat", support: "partial",
-		notes: []string{"写入 config.toml，使用 chat wire API", "需要自行设置 AGENTMESH_API_KEY 环境变量", "未做真实 Codex 端到端验收"},
+		id: "codex", name: "Codex", protocol: "openai-responses", support: "full",
+		notes: []string{"写入 config.toml（wire_api = \"responses\"）与同目录 agentmesh-models.json", "支持模型热切换、思考强度（model_reasoning_effort）与多模态输入"},
 		paths:  codexPaths,
 		read:   readCodex,
 		edit:   editCodex,
@@ -69,6 +69,9 @@ func claudeCodePaths(env Env) []string {
 }
 
 func codexPaths(env Env) []string {
+	if strings.TrimSpace(env.CodexHome) != "" {
+		return []string{filepath.Join(strings.TrimSpace(env.CodexHome), "config.toml")}
+	}
 	if env.Home == "" {
 		return nil
 	}
@@ -216,22 +219,35 @@ func readCodex(raw []byte) (Current, error) {
 		base = tomlGetSection(raw, "model_providers.agentmesh", "base_url")
 	}
 	return Current{
-		Model:    tomlGetTopLevel(raw, "model"),
-		BaseURL:  base,
-		Provider: provider,
+		Model:           tomlGetTopLevel(raw, "model"),
+		BaseURL:         base,
+		Provider:        provider,
+		ReasoningEffort: tomlGetTopLevel(raw, "model_reasoning_effort"),
 	}, nil
 }
 
 func editCodex(raw []byte, target Target) ([]byte, []string, error) {
+	catalogPath := "agentmesh-models.json"
+	if strings.TrimSpace(target.configPath) != "" {
+		catalogPath = filepath.Join(filepath.Dir(target.configPath), "agentmesh-models.json")
+	}
 	out := tomlSetTopLevel(raw, "model", target.Model)
+	if effort := strings.TrimSpace(target.ReasoningEffort); effort != "" {
+		out = tomlSetTopLevel(out, "model_reasoning_effort", effort)
+	}
 	out = tomlSetTopLevel(out, "model_provider", "agentmesh")
+	out = tomlSetTopLevel(out, "model_catalog_json", catalogPath)
 	out = tomlSetSection(out, "model_providers.agentmesh", "name", "AgentMesh")
 	out = tomlSetSection(out, "model_providers.agentmesh", "base_url", target.BaseURL+"/v1")
-	out = tomlSetSection(out, "model_providers.agentmesh", "env_key", "AGENTMESH_API_KEY")
-	out = tomlSetSection(out, "model_providers.agentmesh", "wire_api", "chat")
-	warnings := []string{
-		"Codex 只支持通过环境变量读取 Key：请在启动 Codex 的终端设置 AGENTMESH_API_KEY。",
-		"本轮未用真实 Codex 验证 chat wire API，只验证了配置写入。",
+	out = tomlSetSection(out, "model_providers.agentmesh", "wire_api", "responses")
+
+	var warnings []string
+	if key := strings.TrimSpace(target.APIKey); key != "" {
+		out = tomlDeleteSectionKey(out, "model_providers.agentmesh", "env_key")
+		out = tomlSetSection(out, "model_providers.agentmesh", "experimental_bearer_token", key)
+	} else if tomlGetSection(out, "model_providers.agentmesh", "experimental_bearer_token") == "" {
+		out = tomlSetSection(out, "model_providers.agentmesh", "env_key", "AGENTMESH_API_KEY")
+		warnings = append(warnings, "未传入 Client Key，已写入 env_key = \"AGENTMESH_API_KEY\"；传入 Key 时将直接写入 experimental_bearer_token。")
 	}
 	return out, warnings, nil
 }
@@ -239,7 +255,8 @@ func editCodex(raw []byte, target Target) ([]byte, []string, error) {
 func verifyCodex(current Current, target Target) bool {
 	return current.Model == target.Model &&
 		current.Provider == "agentmesh" &&
-		sameEndpoint(current.BaseURL, target.BaseURL+"/v1")
+		sameEndpoint(current.BaseURL, target.BaseURL+"/v1") &&
+		(target.ReasoningEffort == "" || current.ReasoningEffort == target.ReasoningEffort)
 }
 
 func readGemini(raw []byte) (Current, error) {

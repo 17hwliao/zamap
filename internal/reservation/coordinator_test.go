@@ -3,6 +3,7 @@ package reservation
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -196,6 +197,22 @@ func TestReconcilerSettlesStartedAndCancelsOnlyAppliedUnstarted(t *testing.T) {
 	}
 }
 
+func TestReconcilerContinuesAfterCandidateFailure(t *testing.T) {
+	records := &fakeCoordinatorRecords{candidates: []ReconcileCandidate{
+		{Reservation: PersistentReservation{ID: "poison", TenantID: "tenant-a", State: ExpiredPending, Version: 4, ReservedUnits: 64}, AttemptStarted: true},
+		{Reservation: PersistentReservation{ID: "healthy", TenantID: "tenant-a", State: ExpiredPending, Version: 4, ReservedUnits: 64}, AttemptStarted: true},
+	}}
+	baseQuota := &fakeCoordinatorQuota{}
+	quota := &poisonCoordinatorQuota{fakeCoordinatorQuota: baseQuota, poisonID: "poison"}
+	completed, err := NewReconciler(records, quota).Reconcile(context.Background(), time.Now(), 8)
+	if err == nil || !strings.Contains(err.Error(), "poison") {
+		t.Fatalf("reconcile error = %v, want failed candidate reported", err)
+	}
+	if completed != 1 || baseQuota.settled != 1 || records.settled != 1 {
+		t.Fatalf("completed=%d quota_settled=%d records_settled=%d, want healthy candidate processed", completed, baseQuota.settled, records.settled)
+	}
+}
+
 func TestOpenConfiguredCoordinatorReturnsNilStreamGateWhenDisabled(t *testing.T) {
 	gate, cleanup, err := OpenConfiguredCoordinator(func(string) string { return "" })
 	if err != nil || gate != nil {
@@ -333,6 +350,18 @@ type fakeCoordinatorQuota struct {
 	settled        int
 	cancelled      int
 	reserveApplied map[string]bool
+}
+
+type poisonCoordinatorQuota struct {
+	*fakeCoordinatorQuota
+	poisonID string
+}
+
+func (q *poisonCoordinatorQuota) Settle(_ context.Context, _ string, reservationID string, _ uint64, reserved, consumed uint64) (QuotaOperationResult, error) {
+	if reservationID == q.poisonID {
+		return QuotaOperationResult{}, errors.New("poison record")
+	}
+	return q.fakeCoordinatorQuota.Settle(context.Background(), "", reservationID, 0, reserved, consumed)
 }
 
 func (*fakeCoordinatorQuota) Reserve(context.Context, string, string, uint64, uint64) (QuotaOperationResult, error) {

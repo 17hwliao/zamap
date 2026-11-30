@@ -18,6 +18,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"agentmesh/internal/codexcatalog"
 )
 
 const maxConfigBytes = 2 << 20
@@ -34,15 +36,21 @@ type Env struct {
 	Home         string
 	AppData      string
 	LocalAppData string
+	CodexHome    string
 }
 
 func DefaultEnv() Env {
 	home, _ := os.UserHomeDir()
-	return Env{Home: home, AppData: os.Getenv("APPDATA"), LocalAppData: os.Getenv("LOCALAPPDATA")}
+	return Env{
+		Home:         home,
+		AppData:      os.Getenv("APPDATA"),
+		LocalAppData: os.Getenv("LOCALAPPDATA"),
+		CodexHome:    os.Getenv("CODEX_HOME"),
+	}
 }
 
 func (e Env) withDefaults() Env {
-	if e.Home == "" {
+	if e.Home == "" && e.CodexHome == "" {
 		e.Home, _ = os.UserHomeDir()
 	}
 	return e
@@ -51,9 +59,10 @@ func (e Env) withDefaults() Env {
 // Current is the subset of an agent configuration we are willing to surface.
 // Credentials are never read into this structure.
 type Current struct {
-	Model    string `json:"model,omitempty"`
-	BaseURL  string `json:"base_url,omitempty"`
-	Provider string `json:"provider,omitempty"`
+	Model           string `json:"model,omitempty"`
+	BaseURL         string `json:"base_url,omitempty"`
+	Provider        string `json:"provider,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 // State describes one supported agent and its current configuration.
@@ -72,9 +81,13 @@ type State struct {
 // Target is the gateway endpoint to write into an agent configuration.
 // BaseURL is the listener root, without a trailing /v1.
 type Target struct {
-	Model   string `json:"model"`
-	BaseURL string `json:"base_url"`
-	APIKey  string `json:"api_key,omitempty"`
+	Model           string `json:"model"`
+	BaseURL         string `json:"base_url"`
+	APIKey          string `json:"api_key,omitempty"`
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+	CatalogJSON     []byte `json:"-"`
+
+	configPath string
 }
 
 type Change struct {
@@ -173,6 +186,7 @@ func Preview(env Env, id string, target Target) (Change, error) {
 	if err := rejectUnsafePath(path); err != nil {
 		return Change{}, err
 	}
+	target.configPath = path
 	before, err := readConfig(path)
 	if errors.Is(err, os.ErrNotExist) {
 		before = nil
@@ -184,6 +198,21 @@ func Preview(env Env, id string, target Target) (Change, error) {
 		return Change{}, err
 	}
 	changed := string(before) != string(after)
+	if id == "codex" {
+		compPath, compAfter, cErr := prepareCodexCatalogFile(path, target)
+		if cErr != nil {
+			return Change{}, cErr
+		}
+		compBefore, rErr := readConfig(compPath)
+		if errors.Is(rErr, os.ErrNotExist) {
+			compBefore = nil
+		} else if rErr != nil {
+			return Change{}, rErr
+		}
+		if string(compBefore) != string(compAfter) {
+			changed = true
+		}
+	}
 	return Change{
 		AgentID: id, Path: path,
 		Before: redactSecrets(redact(string(before), target.APIKey)),
@@ -214,6 +243,7 @@ func Apply(env Env, dataDir, id string, target Target) (ApplyResult, error) {
 	if err := rejectUnsafePath(path); err != nil {
 		return ApplyResult{}, err
 	}
+	target.configPath = path
 	before, err := readConfig(path)
 	existed := true
 	if errors.Is(err, os.ErrNotExist) {
@@ -225,17 +255,50 @@ func Apply(env Env, dataDir, id string, target Target) (ApplyResult, error) {
 	if err != nil {
 		return ApplyResult{}, err
 	}
-	result := ApplyResult{AgentID: id, Path: path, Changed: string(before) != string(after)}
+
+	var companions []companionFileState
+	companionChanged := false
+	if id == "codex" {
+		compPath, compAfter, cErr := prepareCodexCatalogFile(path, target)
+		if cErr != nil {
+			return ApplyResult{}, cErr
+		}
+		compBefore, rErr := readConfig(compPath)
+		compExisted := true
+		if errors.Is(rErr, os.ErrNotExist) {
+			compBefore, compExisted = nil, false
+		} else if rErr != nil {
+			return ApplyResult{}, rErr
+		}
+		if string(compBefore) != string(compAfter) {
+			companionChanged = true
+		}
+		companions = append(companions, companionFileState{
+			path:    compPath,
+			before:  compBefore,
+			after:   compAfter,
+			existed: compExisted,
+		})
+	}
+
+	result := ApplyResult{AgentID: id, Path: path, Changed: string(before) != string(after) || companionChanged}
 	if !result.Changed {
 		result.Verified = true
 		return result, nil
 	}
-	backup, err := writeBackup(dataDir, id, path, before, existed)
+	backup, err := writeBackupWithCompanions(dataDir, id, path, before, existed, companions)
 	if err != nil {
 		return ApplyResult{}, err
 	}
 	result.BackupID = backup.ID
+	for _, comp := range companions {
+		if err := writeConfigAtomic(comp.path, comp.after); err != nil {
+			_ = restoreBackup(dataDir, backup)
+			return ApplyResult{}, err
+		}
+	}
 	if err := writeConfigAtomic(path, after); err != nil {
+		_ = restoreBackup(dataDir, backup)
 		return ApplyResult{}, err
 	}
 	written, err := readConfig(path)
@@ -253,6 +316,30 @@ func Apply(env Env, dataDir, id string, target Target) (ApplyResult, error) {
 	result.Verified = true
 	result.Warnings = warnings
 	return result, nil
+}
+
+func prepareCodexCatalogFile(configPath string, target Target) (string, []byte, error) {
+	compPath := filepath.Join(filepath.Dir(configPath), "agentmesh-models.json")
+	if err := rejectUnsafePath(compPath); err != nil {
+		return "", nil, err
+	}
+	if len(target.CatalogJSON) > 0 {
+		var check codexcatalog.Catalog
+		if err := json.Unmarshal(target.CatalogJSON, &check); err != nil {
+			return "", nil, fmt.Errorf("%w: invalid codex catalog json", ErrInvalidInput)
+		}
+		return compPath, target.CatalogJSON, nil
+	}
+	raw, err := codexcatalog.MarshalJSONBytes([]codexcatalog.SourceModel{{
+		Slug:        target.Model,
+		DisplayName: target.Model,
+		Vision:      true,
+		Tools:       true,
+	}}, target.ReasoningEffort)
+	if err != nil {
+		return "", nil, err
+	}
+	return compPath, raw, nil
 }
 
 // Backups lists saved originals for one agent, newest first.
@@ -352,6 +439,10 @@ func validateTarget(target *Target) error {
 	if strings.ContainsAny(target.APIKey, "\r\n\x00") {
 		return fmt.Errorf("%w: invalid api key", ErrInvalidInput)
 	}
+	target.ReasoningEffort = strings.ToLower(strings.TrimSpace(target.ReasoningEffort))
+	if strings.ContainsAny(target.ReasoningEffort, " \t\r\n\x00\"'") {
+		return fmt.Errorf("%w: invalid reasoning effort", ErrInvalidInput)
+	}
 	return nil
 }
 
@@ -417,16 +508,30 @@ func writeConfigAtomic(path string, data []byte) error {
 }
 
 func rejectUnsafePath(path string) error {
-	for _, candidate := range []string{path, filepath.Dir(path)} {
-		info, err := os.Lstat(candidate)
-		if errors.Is(err, os.ErrNotExist) {
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("%w: %s", ErrUnsafePath, path)
+	}
+	volume := filepath.VolumeName(absolute)
+	current := volume + string(os.PathSeparator)
+	rest := strings.TrimPrefix(absolute, current)
+	for _, part := range strings.Split(rest, string(os.PathSeparator)) {
+		if part == "" || part == "." {
 			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
 		if err != nil {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 || isReparsePoint(info) {
-			return fmt.Errorf("%w: %s", ErrUnsafePath, candidate)
+			return fmt.Errorf("%w: %s", ErrUnsafePath, current)
+		}
+		if !info.IsDir() && current != absolute {
+			return fmt.Errorf("%w: %s", ErrUnsafePath, current)
 		}
 	}
 	return nil
@@ -479,12 +584,12 @@ func redact(text, secret string) string {
 	if secret == "" {
 		return text
 	}
-	return strings.ReplaceAll(text, secret, "{{API_KEY}}")
+	return strings.ReplaceAll(text, secret, "{{REDACTED}}")
 }
 
 var (
 	jsonSecretAssignment = regexp.MustCompile(`(?i)("(?:api[_-]?key|apikey|auth[_-]?token|access[_-]?token|token|secret|password|authorization)"\s*:\s*")([^"\r\n]{4,})(")`)
-	tomlSecretAssignment = regexp.MustCompile(`(?im)^(\s*(?:api[_-]?key|token|secret|password)\s*=\s*)"[^"\r\n]*"`)
+	tomlSecretAssignment = regexp.MustCompile(`(?im)^([+-]?\s*[A-Za-z0-9_.-]*(?:api[_-]?key|apikey|bearer[_-]?token|auth[_-]?token|access[_-]?token|token|secret|password)\s*=\s*)"[^"\r\n]*"`)
 	prefixedSecret       = regexp.MustCompile(`\b(?:sk|agm|ghp|gho|ghs|xox[abp])[-_A-Za-z0-9]{12,}\b`)
 	googleAPIKey         = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{20,}\b`)
 )

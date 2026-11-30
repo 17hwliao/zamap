@@ -5,6 +5,7 @@
     csrf: "",
     state: null,
     providers: [],
+    providersLoaded: false,
     models: [],
     modelsLoaded: false,
     usage: null,
@@ -24,26 +25,32 @@
     agentSelected: "",
     agentPreviewKey: "",
     agentBackups: [],
+    agentBackupsVersion: 0,
     agentsLoaded: false,
     sessions: null,
     sessionsLoaded: false,
+    sessionsVersion: 0,
+    sessionsQuery: "",
     library: null,
     libraryLoaded: false,
     libraryTargets: [],
     routingGroups: [],
     routingGroupsLoaded: false,
     clientKeys: [],
+    clientKeysLoaded: false,
     localKeyText: "",
     createdKeyText: "",
     noticeTimer: 0,
     cooldownTimer: 0,
     cooldownItems: [],
     currentView: "overview",
+    scrollPositions: new Map(),
     sessionPromise: null,
     recovering: false,
   };
 
   const ui = {};
+  const pendingForms = new WeakMap();
   const pageMeta = {
     overview: { title: "概览", eyebrow: "Gateway overview" },
     agents: { title: "Agents", eyebrow: "Local agent config" },
@@ -200,6 +207,8 @@
       providerApiKey: get("provider-api-key"),
       providerTlsInsecure: get("provider-tls-insecure"),
       providerSubmit: get("provider-submit"),
+      importWorkbuddyCn: get("import-workbuddy-cn"),
+      importWorkbuddyAi: get("import-workbuddy-ai"),
       providerActionStatus: get("provider-action-status"),
       providerResult: get("provider-result"),
       providersBody: get("providers-body"),
@@ -235,6 +244,9 @@
       agentFormHint: get("agent-form-hint"),
       agentModel: get("agent-model"),
       agentBaseURL: get("agent-base-url"),
+      agentEffortField: get("agent-effort-field"),
+      agentKeyField: get("agent-key-field"),
+      agentReasoningEffort: get("agent-reasoning-effort"),
       agentAPIKey: get("agent-api-key"),
       agentPreviewButton: get("agent-preview"),
       agentApplyButton: get("agent-apply"),
@@ -262,6 +274,7 @@
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
         return;
       }
+      if (event.isComposing || document.querySelector("dialog[open]")) return;
       const target = event.target;
       if (
         target instanceof HTMLElement &&
@@ -343,8 +356,7 @@
       void runAction(
         ui.refreshSessions,
         async () => {
-          await loadSessions({ throwOnError: true });
-          showNotice("本机会话已刷新。");
+          if (await loadSessions({ throwOnError: true })) showNotice("本机会话已刷新。");
         },
         "扫描中…",
       );
@@ -365,7 +377,7 @@
     });
 
     ui.sessionQuery.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
+      if (event.key === "Enter" && !event.isComposing && event.keyCode !== 229) {
         event.preventDefault();
         void loadSessions();
       }
@@ -492,6 +504,21 @@
     ui.localModelImportForm.addEventListener("submit", handleLocalModelImport);
 
     ui.providerForm.addEventListener("submit", handleProviderCreate);
+    ui.providerKind.addEventListener("change", applyProviderKindDefaults);
+    ui.importWorkbuddyCn.addEventListener("click", () => {
+      void runAction(
+        ui.importWorkbuddyCn,
+        () => importWorkBuddyDesktop("workbuddy"),
+        "导入中…",
+      );
+    });
+    ui.importWorkbuddyAi.addEventListener("click", () => {
+      void runAction(
+        ui.importWorkbuddyAi,
+        () => importWorkBuddyDesktop("workbuddy-ai"),
+        "导入中…",
+      );
+    });
     ui.refreshProviders.addEventListener("click", () => {
       void runAction(
         ui.refreshProviders,
@@ -599,6 +626,9 @@
   function navigateTo(view, updateHash = true) {
     const resolved = pageMeta[view] ? view : "overview";
     const meta = pageMeta[resolved];
+    const changed = app.currentView !== resolved;
+    const main = document.getElementById("main");
+    if (changed) app.scrollPositions.set(app.currentView, main.scrollTop);
     app.currentView = resolved;
     if (resolved === "agents" && !app.agentsLoaded) {
       void loadAgents();
@@ -633,6 +663,11 @@
     if (updateHash && window.location.hash !== `#${resolved}`) {
       window.history.replaceState(null, "", `#${resolved}`);
     }
+    if (changed) {
+      main.scrollTop = app.scrollPositions.get(resolved) || 0;
+      if (document.activeElement?.closest(".app-section")?.hidden) main.focus({ preventScroll: true });
+    }
+    document.dispatchEvent(new CustomEvent("agentmesh:view", { detail: { view: resolved } }));
   }
 
   function markShellStatus(label, ready, hint = label) {
@@ -683,13 +718,10 @@
   function renderState(stateValue) {
     const state = isObject(stateValue) ? stateValue : {};
     const ready = readBoolean(state.ready);
-    const repair = readBoolean(
-      firstDefined(
-        state.repair_required,
-        state.repairRequired,
-        state.repair,
-      ),
-    );
+    const repairFlag = firstDefined(state.repair_required, state.repairRequired);
+    const repair = repairFlag === null && typeof state.repair === "string"
+      ? state.repair.length > 0
+      : readBoolean(firstDefined(repairFlag, state.repair));
     const generation = firstNumber(
       state.generation,
       state.current_generation,
@@ -751,7 +783,7 @@
     setStat(
       ui.statReady,
       ui.statReadyHint,
-      ready === null ? "—" : ready ? "是" : "否",
+      ready === null ? "—" : ready ? "已就绪" : "待配置",
       ready === null ? [] : [ready ? "数据面可服务" : "数据面未就绪"],
     );
     setStat(
@@ -776,7 +808,7 @@
       ui.statModels,
       ui.statModelsHint,
       modelPrimary,
-      countHints(modelCounts, "启用", { stale: "已移除" }),
+      countHints({ ...modelCounts, enabled: firstNumber(modelCounts.enabled, state.enabled_models) }, "启用", { stale: "已移除" }),
     );
     setStat(
       ui.statKeys,
@@ -838,6 +870,7 @@
     try {
       const payload = await request("/admin/providers");
       app.providers = extractList(payload, ["providers"]);
+      app.providersLoaded = true;
       renderProviders();
       if (app.modelsLoaded) {
         renderModels();
@@ -847,8 +880,10 @@
       }
       return true;
     } catch (error) {
-      app.providers = [];
-      renderTableError(ui.providersBody, 5, error);
+      if (!preserveReadError(ui.providersBody, 5, error, app.providersLoaded)) {
+        app.providers = [];
+        app.providersLoaded = false;
+      }
       if (options.throwOnError) {
         throw error;
       }
@@ -868,10 +903,11 @@
       }
       return true;
     } catch (error) {
-      app.models = [];
-      app.modelsLoaded = false;
-      renderTableError(ui.modelsBody, 6, error);
-      renderRoutingModelPicker();
+      if (!preserveReadError(ui.modelsBody, 6, error, app.modelsLoaded)) {
+        app.models = [];
+        app.modelsLoaded = false;
+        renderRoutingModelPicker();
+      }
       if (options.throwOnError) {
         throw error;
       }
@@ -887,14 +923,17 @@
         "clientKeys",
         "keys",
       ]);
+      app.clientKeysLoaded = true;
       renderClientKeys();
       if (app.usageLoaded) {
         renderUsage();
       }
       return true;
     } catch (error) {
-      app.clientKeys = [];
-      renderTableError(ui.clientKeysBody, 6, error);
+      if (!preserveReadError(ui.clientKeysBody, 6, error, app.clientKeysLoaded)) {
+        app.clientKeys = [];
+        app.clientKeysLoaded = false;
+      }
       if (options.throwOnError) {
         throw error;
       }
@@ -908,13 +947,15 @@
       app.agents = extractList(payload, ["data", "agents"]);
       app.agentModels = Array.isArray(payload.models) ? payload.models : [];
       app.agentDefaultBase = payload.default_base_url || "";
+      document.dispatchEvent(new CustomEvent("agentmesh:connection", { detail: { baseURL: app.agentDefaultBase } }));
       app.agentsLoaded = true;
       renderAgents();
       return true;
     } catch (error) {
-      app.agents = [];
-      app.agentsLoaded = false;
-      renderTableError(ui.agentsBody, 6, error);
+      if (!preserveReadError(ui.agentsBody, 6, error, app.agentsLoaded)) {
+        app.agents = [];
+        app.agentsLoaded = false;
+      }
       if (options.throwOnError) {
         throw error;
       }
@@ -1040,6 +1081,12 @@
     ui.agentBaseURL.value =
       app.agentDefaultBase || "http://127.0.0.1:18080";
     ui.agentAPIKey.value = "";
+    const isCodex = agent.id === "codex";
+    ui.agentEffortField.hidden = !isCodex;
+    ui.agentKeyField.className = isCodex ? "field span-8" : "field span-12";
+    ui.agentReasoningEffort.value = isCodex
+      ? agent.current?.reasoning_effort || ""
+      : "";
 
     const readOnly = agent.support === "read_only";
     ui.agentPreviewButton.disabled = readOnly;
@@ -1063,6 +1110,7 @@
     app.agentSelected = "";
     app.agentPreviewKey = "";
     app.agentBackups = [];
+    app.agentBackupsVersion += 1;
     ui.agentForm.hidden = true;
     ui.agentPreviewWrap.hidden = true;
     ui.agentBackupWrap.hidden = true;
@@ -1072,15 +1120,24 @@
   }
 
   function agentTarget() {
-    return {
+    const out = {
       model: ui.agentModel.value,
       base_url: ui.agentBaseURL.value.trim(),
       api_key: ui.agentAPIKey.value.trim(),
     };
+    if (app.agentSelected === "codex" && ui.agentReasoningEffort.value) {
+      out.reasoning_effort = ui.agentReasoningEffort.value;
+    }
+    return out;
   }
 
   function agentSignature(target) {
-    return JSON.stringify([target.model, target.base_url, target.api_key]);
+    return JSON.stringify([
+      target.model,
+      target.base_url,
+      target.api_key,
+      target.reasoning_effort || "",
+    ]);
   }
 
   async function previewAgent() {
@@ -1140,12 +1197,19 @@
     if (!agentId) {
       return;
     }
+    const version = ++app.agentBackupsVersion;
     try {
       const payload = await request(
         `/admin/agents/${encodeURIComponent(agentId)}/backups`,
       );
+      if (version !== app.agentBackupsVersion || app.agentSelected !== agentId) {
+        return;
+      }
       app.agentBackups = extractList(payload, ["data", "backups"]);
     } catch (error) {
+      if (version !== app.agentBackupsVersion || app.agentSelected !== agentId) {
+        return;
+      }
       app.agentBackups = [];
       showError(error);
     }
@@ -1213,20 +1277,29 @@
       params.set("q", query);
     }
     params.set("limit", "100");
+    const version = ++app.sessionsVersion;
+    const queryKey = params.toString();
+    if (app.sessionsQuery !== queryKey) {
+      app.sessions = null;
+      app.sessionsLoaded = false;
+      renderEmpty(ui.sessionsBody, 7, "正在读取当前筛选的会话…");
+    }
+    app.sessionsQuery = queryKey;
     ui.sessionsStatus.textContent = "正在扫描本机会话目录…";
     try {
       const payload = await request(`/admin/sessions?${params.toString()}`);
+      if (version !== app.sessionsVersion) return false;
       app.sessions = isObject(payload) ? payload : {};
       app.sessionsLoaded = true;
       renderSessions();
       return true;
     } catch (error) {
-      app.sessions = null;
-      app.sessionsLoaded = false;
+      if (version !== app.sessionsVersion) return false;
+      const kept = preserveReadError(ui.sessionsBody, 7, error, app.sessionsLoaded);
+      if (!kept) { app.sessions = null; app.sessionsLoaded = false; }
       ui.sessionsStatus.textContent = "会话索引读取失败。";
       ui.sessionsWarning.hidden = false;
       ui.sessionsWarning.textContent = errorText(error);
-      renderTableError(ui.sessionsBody, 7, error);
       if (options.throwOnError) {
         throw error;
       }
@@ -1653,9 +1726,14 @@
       renderUsage();
       return true;
     } catch (error) {
-      app.usage = null;
-      app.usageLoaded = false;
-      renderUsageError(error);
+      if (app.usageLoaded && ![401, 403].includes(error.status)) {
+        ui.usageError.hidden = false;
+        ui.usageError.textContent = `刷新失败，当前保留上次读取的用量：${errorText(error)}`;
+      } else {
+        app.usage = null;
+        app.usageLoaded = false;
+        renderUsageError(error);
+      }
       if (options.throwOnError) {
         throw error;
       }
@@ -2421,8 +2499,51 @@
     return cell;
   }
 
+  function applyProviderKindDefaults() {
+    const kind = ui.providerKind.value;
+    if (kind === "workbuddy") {
+      if (!ui.providerSlug.value.trim() || ui.providerSlug.value === "workbuddy-ai") {
+        ui.providerSlug.value = "workbuddy";
+      }
+      if (!ui.providerName.value.trim() || ui.providerName.value === "WorkBuddy AI") {
+        ui.providerName.value = "WorkBuddy";
+      }
+      if (!ui.providerBaseUrl.value.trim() || ui.providerBaseUrl.value === "https://www.workbuddy.ai") {
+        ui.providerBaseUrl.value = "https://copilot.tencent.com";
+      }
+      ui.providerAuthType.value = "bearer";
+    } else if (kind === "workbuddy-ai") {
+      if (!ui.providerSlug.value.trim() || ui.providerSlug.value === "workbuddy") {
+        ui.providerSlug.value = "workbuddy-ai";
+      }
+      if (!ui.providerName.value.trim() || ui.providerName.value === "WorkBuddy") {
+        ui.providerName.value = "WorkBuddy AI";
+      }
+      if (!ui.providerBaseUrl.value.trim() || ui.providerBaseUrl.value === "https://copilot.tencent.com") {
+        ui.providerBaseUrl.value = "https://www.workbuddy.ai";
+      }
+      ui.providerAuthType.value = "bearer";
+    }
+  }
+
+  async function importWorkBuddyDesktop(site) {
+    hideError();
+    hideNotice();
+    const label = site === "workbuddy-ai" ? "WorkBuddy AI 国际版" : "WorkBuddy 国内版";
+    setProviderActionStatus(`正在只读读取本机 ${label} 桌面登录态…`);
+    clearProviderResult();
+    const result = await api("/admin/providers/workbuddy/import-desktop", {
+      method: "POST",
+      body: { site, confirm: true },
+    });
+    setProviderResult(`已导入 ${label} · ${result.account || ""}`, result);
+    await refreshAfterMutation({ providers: true, models: true });
+    showNotice(`${label}本机登录态已只读导入并启用内置模型。`);
+  }
+
   async function handleProviderCreate(event) {
     event.preventDefault();
+    if (ui.providerSubmit.disabled) return;
     hideError();
     hideNotice();
 
@@ -2740,6 +2861,7 @@
 
   async function handleRoutingGroupCreate(event) {
     event.preventDefault();
+    if (ui.routingGroupSubmit.disabled) return;
     hideError();
     hideNotice();
 
@@ -3057,6 +3179,7 @@
 
   async function handleClientKeyCreate(event) {
     event.preventDefault();
+    if (ui.clientKeySubmit.disabled) return;
     hideError();
     hideNotice();
 
@@ -3297,6 +3420,9 @@
     if (options.routingGroups) {
       jobs.push(loadRoutingGroups());
     }
+    if (options.providers || options.models || options.routingGroups) {
+      jobs.push(loadAgents());
+    }
     await Promise.allSettled(jobs);
   }
 
@@ -3328,6 +3454,9 @@
     }
 
     let response;
+    let raw;
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), unsafe ? 60000 : 20000);
     try {
       response = await fetch(path, {
         method,
@@ -3336,15 +3465,18 @@
         body,
         cache: "no-store",
         referrerPolicy: "no-referrer",
+        signal: controller.signal,
       });
+      raw = await response.text();
     } catch {
       throw new ApiError(
-        "network_error",
-        "无法连接管理服务，请确认服务正在运行。",
+        unsafe ? "write_result_unknown" : controller.signal.aborted ? "request_timeout" : "network_error",
+        unsafe ? "请求结果尚未确认。请先刷新对应列表核对，勿直接重复提交；输入已保留。" : "无法读取管理服务，请确认服务正在运行并重试。",
       );
+    } finally {
+      window.clearTimeout(timeout);
     }
 
-    const raw = await response.text();
     let data = null;
     if (raw) {
       try {
@@ -3366,6 +3498,10 @@
         return request(path, { ...options, retried: true });
       }
       throw error;
+    }
+
+    if (raw && (data === null || typeof data !== "object")) {
+      throw new ApiError("invalid_api_response", unsafe ? "服务返回了无法确认的结果，请刷新列表核对；输入已保留。" : "服务返回格式异常，请重试。原有数据未被空结果替换。");
     }
 
     return data;
@@ -4167,6 +4303,23 @@
     tbody.replaceChildren(row);
   }
 
+  function preserveReadError(tbody, colspan, error, loaded) {
+    if (!loaded || [401, 403].includes(error.status)) {
+      renderTableError(tbody, colspan, error);
+      return false;
+    }
+    tbody.querySelector("[data-refresh-error]")?.remove();
+    const row = document.createElement("tr");
+    row.dataset.refreshError = "true";
+    const cell = document.createElement("td");
+    cell.colSpan = colspan;
+    cell.className = "section-error";
+    cell.textContent = `刷新失败；以下为上次读取的数据。请使用本页刷新按钮重试。${errorText(error)}`;
+    row.append(cell);
+    tbody.prepend(row);
+    return true;
+  }
+
   function badge(text, muted = false) {
     const node = document.createElement("span");
     node.className = muted ? "badge badge-muted" : "badge";
@@ -4253,6 +4406,11 @@
       return;
     }
     if (busy) {
+      if (button.type === "submit" && button.form && !pendingForms.has(button)) {
+        const fields = [...button.form.elements].map((field) => [field, field.disabled]);
+        pendingForms.set(button, fields);
+        for (const [field] of fields) field.disabled = true;
+      }
       if (!button.dataset.idleLabel) {
         button.dataset.idleLabel = button.textContent;
       }
@@ -4264,6 +4422,11 @@
       return;
     }
 
+    const fields = pendingForms.get(button);
+    if (fields) {
+      for (const [field, disabled] of fields) field.disabled = disabled;
+      pendingForms.delete(button);
+    }
     button.disabled = false;
     button.removeAttribute("aria-busy");
     if (button.dataset.idleLabel) {

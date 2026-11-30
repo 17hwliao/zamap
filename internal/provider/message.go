@@ -3,9 +3,11 @@ package provider
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"image"
+	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
 	"io"
@@ -18,6 +20,15 @@ const MaxChatBytes = 2 << 20
 const MaxTextBytes = 64 << 10
 const MaxInlineImageBytes = 256 << 10
 const MaxImages = 3
+
+// Agent-mode bounds used by /v1/responses for coding agents (Codex).
+const MaxAgentBodyBytes = 32 << 20
+const MaxAgentTextBytes = 4 << 20
+const MaxAgentInlineImageBytes = 20 << 20
+const MaxAgentImages = 8
+const MaxAgentMessages = 1024
+const MaxAgentTools = 128
+const MaxAgentToolBytes = 2 << 20
 
 // Admission only: never used to fabricate a charge or actual usage receipt.
 const ImageInputBound = 16384
@@ -135,7 +146,23 @@ func InputBound(messages []Message) int {
 	return n
 }
 func ValidateMessages(messages []Message) error {
-	if len(messages) == 0 || len(messages) > 128 {
+	return ValidateMessagesWithPolicy(messages, false)
+}
+
+func ValidateMessagesWithPolicy(messages []Message, agentMode bool) error {
+	maxMessages := 128
+	maxImages := MaxImages
+	maxText := MaxTextBytes
+	maxParts := 32
+	maxToolCalls := 16
+	if agentMode {
+		maxMessages = MaxAgentMessages
+		maxImages = MaxAgentImages
+		maxText = MaxAgentTextBytes
+		maxParts = 128
+		maxToolCalls = 64
+	}
+	if len(messages) == 0 || len(messages) > maxMessages {
 		return ErrProtocol
 	}
 	images := 0
@@ -158,7 +185,7 @@ func ValidateMessages(messages []Message) error {
 				return ErrProtocol
 			}
 			if len(m.ToolCalls) > 0 {
-				if m.Role != "assistant" || m.Parts != nil || len(m.ToolCalls) > 16 {
+				if m.Role != "assistant" || m.Parts != nil || len(m.ToolCalls) > maxToolCalls {
 					return ErrProtocol
 				}
 				for _, call := range m.ToolCalls {
@@ -174,18 +201,18 @@ func ValidateMessages(messages []Message) error {
 		if m.Parts == nil {
 			continue
 		}
-		if m.Content != "" || len(m.Parts) == 0 || len(m.Parts) > 32 {
+		if m.Content != "" || len(m.Parts) == 0 || len(m.Parts) > maxParts {
 			return ErrProtocol
 		}
 		for _, p := range m.Parts {
 			switch p.Type {
 			case "text":
-				if p.ImageURL != nil || p.Text == "" {
+				if p.ImageURL != nil || (!agentMode && p.Text == "") {
 					return ErrProtocol
 				}
 			case "image_url":
 				images++
-				if m.Role != "user" || images > MaxImages || p.Text != "" || p.ImageURL == nil || !validImage(*p.ImageURL) {
+				if m.Role != "user" || images > maxImages || p.Text != "" || p.ImageURL == nil || !validImageWithPolicy(*p.ImageURL, agentMode) {
 					return ErrProtocol
 				}
 			default:
@@ -193,26 +220,70 @@ func ValidateMessages(messages []Message) error {
 			}
 		}
 	}
-	if len(pending) > 0 || InputBound(messages) > MaxTextBytes {
+	if len(pending) > 0 || InputBound(messages) > maxText {
 		return ErrProtocol
 	}
 	return nil
 }
+
 func validImage(v ImageURL) bool {
-	if v.Detail != "" && v.Detail != "auto" && v.Detail != "low" && v.Detail != "high" {
+	return validImageWithPolicy(v, false)
+}
+
+func validImageWithPolicy(v ImageURL, agentMode bool) bool {
+	if v.Detail != "" && v.Detail != "auto" && v.Detail != "low" && v.Detail != "high" && (!agentMode || v.Detail != "original") {
 		return false
 	}
 	if strings.HasPrefix(v.URL, "data:") {
 		media, encoded, ok := strings.Cut(v.URL, ",")
-		if !ok || (media != "data:image/png;base64" && media != "data:image/jpeg;base64") || len(encoded) > base64.StdEncoding.EncodedLen(MaxInlineImageBytes) {
+		if !ok {
 			return false
 		}
-		raw, e := base64.StdEncoding.Strict().DecodeString(encoded)
-		if e != nil || len(raw) > MaxInlineImageBytes || base64.StdEncoding.EncodeToString(raw) != encoded {
+		mediaLower := strings.ToLower(strings.TrimSpace(media))
+		if !agentMode {
+			if media != "data:image/png;base64" && media != "data:image/jpeg;base64" {
+				return false
+			}
+			if len(encoded) > base64.StdEncoding.EncodedLen(MaxInlineImageBytes) {
+				return false
+			}
+			raw, e := base64.StdEncoding.Strict().DecodeString(encoded)
+			if e != nil || len(raw) > MaxInlineImageBytes || base64.StdEncoding.EncodeToString(raw) != encoded {
+				return false
+			}
+			cfg, kind, e := image.DecodeConfig(bytes.NewReader(raw))
+			return e == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= 2048 && cfg.Height <= 2048 && ((kind == "png" && media == "data:image/png;base64") || (kind == "jpeg" && media == "data:image/jpeg;base64"))
+		}
+		allowedMedia := map[string]string{
+			"data:image/png;base64":  "png",
+			"data:image/jpeg;base64": "jpeg",
+			"data:image/jpg;base64":  "jpeg",
+			"data:image/gif;base64":  "gif",
+			"data:image/webp;base64": "webp",
+		}
+		wantKind, supported := allowedMedia[mediaLower]
+		if !supported {
 			return false
+		}
+		trimmed := strings.Map(func(r rune) rune {
+			if r == '\r' || r == '\n' || r == ' ' || r == '\t' {
+				return -1
+			}
+			return r
+		}, encoded)
+		if len(trimmed) == 0 || len(trimmed) > base64.StdEncoding.EncodedLen(MaxAgentInlineImageBytes)+4 {
+			return false
+		}
+		raw, e := base64.StdEncoding.DecodeString(trimmed)
+		if e != nil || len(raw) == 0 || len(raw) > MaxAgentInlineImageBytes {
+			return false
+		}
+		if wantKind == "webp" {
+			w, h, ok := decodeWebPDimensions(raw)
+			return ok && w > 0 && h > 0 && w <= 16384 && h <= 16384
 		}
 		cfg, kind, e := image.DecodeConfig(bytes.NewReader(raw))
-		return e == nil && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= 2048 && cfg.Height <= 2048 && ((kind == "png" && media == "data:image/png;base64") || (kind == "jpeg" && media == "data:image/jpeg;base64"))
+		return e == nil && kind == wantKind && cfg.Width > 0 && cfg.Height > 0 && cfg.Width <= 16384 && cfg.Height <= 16384
 	}
 	u, e := url.Parse(v.URL)
 	if e != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" || len(v.URL) > 4096 || (u.Port() != "" && u.Port() != "443") {
@@ -227,6 +298,39 @@ func validImage(v ImageURL) bool {
 	}
 	// No download or DNS resolution here. Upstream fetch policy is independent.
 	return !strings.ContainsAny(v.URL, "\r\n\t ")
+}
+
+func decodeWebPDimensions(raw []byte) (int, int, bool) {
+	if len(raw) < 20 || string(raw[0:4]) != "RIFF" || string(raw[8:12]) != "WEBP" {
+		return 0, 0, false
+	}
+	chunk := string(raw[12:16])
+	switch chunk {
+	case "VP8 ":
+		if len(raw) < 30 || raw[23] != 0x9d || raw[24] != 0x01 || raw[25] != 0x2a {
+			return 0, 0, false
+		}
+		w := int(binary.LittleEndian.Uint16(raw[26:28]) & 0x3fff)
+		h := int(binary.LittleEndian.Uint16(raw[28:30]) & 0x3fff)
+		return w, h, w > 0 && h > 0
+	case "VP8L":
+		if len(raw) < 25 || raw[20] != 0x2f {
+			return 0, 0, false
+		}
+		bits := binary.LittleEndian.Uint32(raw[21:25])
+		w := int(bits&0x3fff) + 1
+		h := int((bits>>14)&0x3fff) + 1
+		return w, h, true
+	case "VP8X":
+		if len(raw) < 30 {
+			return 0, 0, false
+		}
+		w := (int(raw[24]) | int(raw[25])<<8 | int(raw[26])<<16) + 1
+		h := (int(raw[27]) | int(raw[28])<<8 | int(raw[29])<<16) + 1
+		return w, h, true
+	default:
+		return 0, 0, false
+	}
 }
 
 var ErrUnsupportedInput = errors.New("provider input capability unavailable")

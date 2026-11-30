@@ -406,6 +406,120 @@ func TestClientKeyPersistence(t *testing.T) {
 	requireOptionalTimeEqual(t, "expires_at", got.ExpiresAt, key.ExpiresAt)
 }
 
+func TestClientKeyRevocationIsPermanent(t *testing.T) {
+	ctx := context.Background()
+	store := openCatalogTestStore(t)
+	createdAt := catalogTestTime()
+	key := ClientKey{
+		ID:        "key_revoked",
+		Name:      "Revocable",
+		Prefix:    "am_live_revoked",
+		Hash:      []byte{0x10, 0x20, 0x30, 0x40},
+		Scopes:    []string{"chat"},
+		Enabled:   true,
+		TenantID:  "tenant-revoked",
+		CreatedAt: createdAt,
+		UpdatedAt: createdAt,
+	}
+	runCatalogTx(t, store, func(tx *sql.Tx) error {
+		return InsertClientKey(ctx, tx, key)
+	})
+
+	revokedAt := createdAt.Add(time.Minute)
+	runCatalogTx(t, store, func(tx *sql.Tx) error {
+		return RevokeClientKey(ctx, tx, key.ID, revokedAt)
+	})
+	got := loadCatalogSnapshot(t, store).Keys[0]
+	if got.Enabled || got.RevokedAt == nil {
+		t.Fatalf("revoked key state = %+v, want enabled=false with revoked_at", got)
+	}
+	requireTimeEqual(t, "revoked_at", *got.RevokedAt, revokedAt)
+
+	enabled := true
+	err := runCatalogTxError(t, store, func(tx *sql.Tx) error {
+		return UpdateClientKey(ctx, tx, key.ID, &enabled, nil, nil, nil, nil, nil, revokedAt.Add(time.Minute))
+	})
+	if !errors.Is(err, ErrConflict) {
+		t.Fatalf("re-enable revoked key error = %v, want ErrConflict", err)
+	}
+
+	if err := runCatalogTxError(t, store, func(tx *sql.Tx) error {
+		return RevokeClientKey(ctx, tx, key.ID, revokedAt.Add(2*time.Minute))
+	}); err != nil {
+		t.Fatalf("idempotent revoke error = %v", err)
+	}
+	if err := runCatalogTxError(t, store, func(tx *sql.Tx) error {
+		return RevokeClientKeyIfActive(ctx, tx, key.ID, revokedAt.Add(3*time.Minute))
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("second active revoke error = %v, want ErrConflict", err)
+	}
+}
+
+func TestMigrateAddsClientKeyRevocationToExistingDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "catalog.db")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.ExecContext(ctx, `CREATE TABLE client_keys (
+		id TEXT PRIMARY KEY,
+		name TEXT NOT NULL,
+		prefix TEXT NOT NULL UNIQUE,
+		hash BLOB NOT NULL,
+		scopes TEXT NOT NULL,
+		enabled INTEGER NOT NULL DEFAULT 1,
+		rpm INTEGER NOT NULL DEFAULT 0,
+		daily_requests INTEGER NOT NULL DEFAULT 0,
+		daily_tokens INTEGER NOT NULL DEFAULT 0,
+		model_allowlist TEXT NOT NULL DEFAULT '',
+		tenant_id TEXT NOT NULL DEFAULT 'local',
+		created_at TEXT NOT NULL,
+		updated_at TEXT NOT NULL,
+		last_used_at TEXT,
+		expires_at TEXT
+	)`)
+	if err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := store.DB.QueryContext(ctx, `PRAGMA table_info(client_keys)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var cid, notNull, primaryKey int
+		var name, dataType string
+		var defaultValue sql.NullString
+		if err := rows.Scan(&cid, &name, &dataType, &notNull, &defaultValue, &primaryKey); err != nil {
+			t.Fatal(err)
+		}
+		if name == "revoked_at" {
+			found = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if !found {
+		t.Fatal("migration did not add client_keys.revoked_at")
+	}
+}
+
 func TestWithTxRollsBackCatalogWrites(t *testing.T) {
 	ctx := context.Background()
 	store := openCatalogTestStore(t)
@@ -563,6 +677,11 @@ func runCatalogTx(t *testing.T, store *Store, fn func(*sql.Tx) error) {
 	if err := store.WithTx(context.Background(), fn); err != nil {
 		t.Fatalf("WithTx() error = %v", err)
 	}
+}
+
+func runCatalogTxError(t *testing.T, store *Store, fn func(*sql.Tx) error) error {
+	t.Helper()
+	return store.WithTx(context.Background(), fn)
 }
 
 func catalogTestTime() time.Time {

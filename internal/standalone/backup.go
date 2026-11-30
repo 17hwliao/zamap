@@ -83,6 +83,13 @@ func restoreDataDir(source, destination string) error {
 	if os.SameFile(sourceInfo, destinationInfo) {
 		return errors.New("restore_target_must_differ")
 	}
+	for _, name := range []string{"catalog.db-wal", "catalog.db-shm", "catalog.db-journal"} {
+		if _, err := os.Lstat(filepath.Join(destination, name)); err == nil {
+			return fmt.Errorf("restore_target_sidecar_present: %s", name)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
 	sourceLock, err := lockDataDir(source)
 	if err != nil {
 		return err

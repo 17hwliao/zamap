@@ -28,6 +28,14 @@
 - 没有浏览器级管理页验收、真实设备接入、真实 Provider、局域网、TLS、公网、MySQL/Redis 或多副本验收。
 - 没有并发请求下的日请求量原子性测试；当前证明是顺序请求下第二次被拒绝。
 
+## 全量 Review 后补充（2026-11-30）
+
+- `DELETE /admin/client-keys/{id}` 现在写入持久 `revoked_at`，同时保持 `enabled=false`；撤销是永久状态，`PATCH` 不能再重新启用旧 Key。
+- 轮换同样会永久撤销旧 Key；并发轮换由同一事务中的“仅允许未撤销 Key”条件串行化，避免产生两个有效替代 Key。
+- `GET /admin/client-keys` 和创建/轮换响应会返回 `revoked` 与 `revoked_at`；管理 UI 对已撤销 Key 不再展示启用、轮换或撤销操作。
+- 自动回归 `TestS1BAppKeyIsolationRevocationAndRotation` 已覆盖：撤销后旧明文 401、列表显示永久撤销状态，以及对旧 Key 的重新启用请求返回 409。
+- 迁移兼容：旧 SQLite 目录启动时自动补齐 `client_keys.revoked_at` 列；历史 Key 默认为未撤销。
+
 ## 真实命令与结果
 
 工作目录：`C:\Users\17hwliao\Documents\ChatGPT\实习\work\AgentMesh-control-plane`

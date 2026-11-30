@@ -4,29 +4,30 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
-  <meta name="theme-color" content="#11120f">
+  <meta name="theme-color" content="#03050a">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
-  <title>AgentMesh 管理控制台</title>
+  <title>AgentMesh 本地工作台</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
+  <script src="./workbench.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
   <a class="skip-link" href="#main">跳到主要内容</a>
 
   <div class="app-shell">
-    <aside class="app-sidebar" aria-label="AgentMesh 导航">
+    <aside id="app-sidebar" class="app-sidebar" aria-label="AgentMesh 导航">
       <div class="brand" aria-label="AgentMesh">
-        <span class="brand-mark" aria-hidden="true">AM</span>
+        <img class="brand-mark" src="./icon.svg" width="38" height="38" alt="">
         <span class="brand-copy">
           <span class="brand-name">AgentMesh</span>
-          <span class="brand-subtitle">Local Gateway</span>
+          <span class="brand-subtitle">LOCAL WORKBENCH</span>
         </span>
       </div>
 
       <div class="sidebar-section">
-        <p class="sidebar-label">Workspace</p>
+        <p class="sidebar-label">工作空间 <span>WORKSPACE</span></p>
         <nav id="app-nav" class="sidebar-nav" aria-label="主导航">
           <button class="nav-item" type="button" data-view="overview">
             <span class="nav-icon" aria-hidden="true">◎</span>
@@ -48,6 +49,7 @@
             <span class="nav-text">资源库</span>
             <kbd>4</kbd>
           </button>
+          <span class="nav-group">模型网关</span>
           <button class="nav-item" type="button" data-view="providers">
             <span class="nav-icon" aria-hidden="true">＋</span>
             <span class="nav-text">服务商</span>
@@ -68,6 +70,7 @@
             <span class="nav-text">用量</span>
             <kbd>8</kbd>
           </button>
+          <span class="nav-group">扩展与访问</span>
           <button class="nav-item" type="button" data-view="privacy">
             <span class="nav-icon" aria-hidden="true">◈</span>
             <span class="nav-text">脱敏</span>
@@ -93,23 +96,26 @@
           <span id="sidebar-status-dot" class="status-dot" aria-hidden="true"></span>
           <span id="sidebar-status">正在连接</span>
         </div>
-        <p>127.0.0.1 · 本机模式</p>
+        <p>本机管理 · Alt + 1–9 切页</p>
+        <button id="open-preferences" class="button button-quiet preferences-trigger" type="button" aria-haspopup="dialog">界面与声音 <span aria-hidden="true">↗</span></button>
       </div>
     </aside>
 
     <div class="app-workspace">
       <header class="appbar">
+        <button id="menu-toggle" class="icon-button menu-toggle" type="button" aria-controls="app-sidebar" aria-expanded="false" aria-label="打开导航">☰</button>
         <div class="appbar-title">
           <p id="page-eyebrow">Gateway overview</p>
           <h1 id="page-title">概览</h1>
         </div>
         <div class="appbar-meta" aria-live="polite">
           <span id="shell-ready" class="status-pill">正在连接</span>
-          <span class="appbar-address">127.0.0.1:18080</span>
+          <span id="appbar-address" class="appbar-address" title="正在读取网关地址">读取地址中</span>
         </div>
       </header>
 
-      <main id="main" class="page">
+      <main id="main" class="page" tabindex="-1">
+    <div id="connection-banner" class="alert" role="status" hidden>网络连接已中断。已加载内容仍可查看，请恢复连接后刷新当前页面数据。</div>
     <div id="global-alert" class="alert" role="alert" hidden>
       <div class="alert-copy">
         <span class="alert-label">错误</span>
@@ -121,6 +127,10 @@
 
     <div id="console-view" hidden>
       <section id="status-section" class="section app-section" data-view="overview" aria-labelledby="status-heading">
+        <div class="overview-intro">
+          <div><p class="section-kicker">YOUR MODELS. YOUR WORKSPACE.</p><h2>连接模型，专注创造<span class="accent-dot">.</span></h2><p>从服务商到 Agent，在一个本机工作台管理你的模型入口。</p></div>
+          <div class="mesh-art" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></div>
+        </div>
         <div class="section-heading">
           <div>
             <p class="section-kicker">Overview</p>
@@ -132,15 +142,15 @@
 
         <dl class="status-grid" aria-label="控制面运行状态">
           <div class="stat">
-            <dt>就绪 <span class="term">ready</span></dt>
+            <dt><span class="stat-label-dot" aria-hidden="true"></span>网关状态 <span class="term">LIVE</span></dt>
             <dd><strong id="stat-ready">—</strong><span id="stat-ready-hint" class="stat-hint"></span></dd>
           </div>
           <div class="stat">
-            <dt>修复 <span class="term">repair</span></dt>
+            <dt>配置健康 <span class="term">HEALTH</span></dt>
             <dd><strong id="stat-repair">—</strong><span id="stat-repair-hint" class="stat-hint"></span></dd>
           </div>
           <div class="stat">
-            <dt>代次 <span class="term">generation</span></dt>
+            <dt>快照版本 <span class="term">SNAPSHOT</span></dt>
             <dd><strong id="stat-generation">—</strong><span id="stat-generation-hint" class="stat-hint"></span></dd>
           </div>
           <div class="stat">
@@ -157,22 +167,28 @@
           </div>
         </dl>
 
+        <div class="subsection-heading"><h3>开始连接</h3><span class="hint">三步准备好你的统一入口</span></div>
         <div class="quick-start" aria-label="开始使用">
           <a class="quick-card" href="#providers">
-            <span class="quick-index">01</span>
+            <span class="quick-index">01 <span aria-hidden="true">↗</span></span>
             <strong>连接一个服务商</strong>
             <span>添加 OpenAI 兼容地址、Key，并测试模型发现。</span>
           </a>
           <a class="quick-card" href="#models">
-            <span class="quick-index">02</span>
+            <span class="quick-index">02 <span aria-hidden="true">↗</span></span>
             <strong>启用模型</strong>
             <span>发现结果默认禁用，确认后再进入路由目录。</span>
           </a>
           <a class="quick-card" href="#keys">
-            <span class="quick-index">03</span>
+            <span class="quick-index">03 <span aria-hidden="true">↗</span></span>
             <strong>创建接入 Key</strong>
             <span>为 OpenCode、脚本或其他设备发放独立凭据。</span>
           </a>
+        </div>
+
+        <div class="connection-card panel">
+          <div><p class="section-kicker">OPENAI COMPATIBLE</p><h3>统一 API 入口</h3><p class="hint">客户端使用独立接入 Key；本机管理会话不用于模型调用。</p></div>
+          <div class="connection-address"><code id="gateway-base-url">正在读取网关地址</code><button id="copy-gateway-url" class="button button-small" type="button" disabled>复制地址</button><span id="connection-copy-status" class="hint" role="status"></span></div>
         </div>
 
         <div id="last-error-wrap" class="state-extra" hidden>
@@ -284,7 +300,18 @@
               <span>网关地址</span>
               <input id="agent-base-url" name="base_url" type="text" required spellcheck="false" placeholder="http://127.0.0.1:18080">
             </label>
-            <label class="field span-12" for="agent-api-key">
+            <label id="agent-effort-field" class="field span-4" for="agent-reasoning-effort" hidden>
+              <span>思考强度 <span class="optional">Codex</span></span>
+              <select id="agent-reasoning-effort" name="reasoning_effort">
+                <option value="">不改写（保持模型默认）</option>
+                <option value="none">none（零推理加速）</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="max">max</option>
+              </select>
+            </label>
+            <label id="agent-key-field" class="field span-12" for="agent-api-key">
               <span>客户端 Key <span class="optional">可先留空</span></span>
               <input id="agent-api-key" name="api_key" type="password" autocomplete="off" spellcheck="false" placeholder="在「接入 Key」页面创建后粘贴">
             </label>
@@ -490,17 +517,17 @@
           <article class="summary-card">
             <span class="summary-label">分钟请求</span>
             <strong id="usage-minute-requests">—</strong>
-            <span class="summary-hint">minute_requests</span>
+            <span class="summary-hint">最近一分钟</span>
           </article>
           <article class="summary-card">
             <span class="summary-label">今日请求</span>
             <strong id="usage-day-requests">—</strong>
-            <span class="summary-hint">day_requests</span>
+            <span class="summary-hint">当前日窗口</span>
           </article>
           <article class="summary-card">
             <span class="summary-label">今日 Token</span>
             <strong id="usage-day-tokens">—</strong>
-            <span class="summary-hint">day_tokens</span>
+            <span class="summary-hint">输入与输出 Token</span>
           </article>
         </div>
 
@@ -538,7 +565,7 @@
                 <th scope="col">服务商</th>
                 <th scope="col">模型</th>
                 <th scope="col">倒计时</th>
-                <th scope="col">Until</th>
+                <th scope="col">结束时间</th>
                 <th scope="col">原因</th>
               </tr>
             </thead>
@@ -765,6 +792,8 @@
                 <span>类型</span>
                 <select id="provider-kind" name="kind">
                   <option value="openai_compatible" selected>OpenAI 兼容</option>
+                  <option value="workbuddy">WorkBuddy 国内版</option>
+                  <option value="workbuddy-ai">WorkBuddy AI 国际版</option>
                   <option value="agentmesh">AgentMesh 远程</option>
                   <option value="ollama">Ollama 本地</option>
                   <option value="lmstudio">LM Studio 本地</option>
@@ -788,13 +817,16 @@
             </div>
             <div class="form-actions">
               <button id="provider-submit" class="button button-primary" type="submit">添加服务商</button>
-              <p class="hint">API Key 只会提交给管理接口，不会在列表中回显。</p>
+              <button id="import-workbuddy-cn" class="button button-small" type="button">只读导入 WorkBuddy 国内登录</button>
+              <button id="import-workbuddy-ai" class="button button-small" type="button">只读导入 WorkBuddy AI 登录</button>
+              <p class="hint">API Key / OAuth JSON 只会加密保存，桌面导入全程只读不改原文件。</p>
             </div>
           </form>
 
           <aside class="panel inset-panel result-panel" aria-labelledby="provider-result-heading">
             <h3 id="provider-result-heading">最近操作</h3>
             <p id="provider-action-status" class="panel-status">尚未执行服务商操作。</p>
+            <ol class="operation-guide"><li><strong>连接服务商</strong><span>填写兼容地址，按需保存访问凭据。</span></li><li><strong>测试与发现</strong><span>读取模型目录，确认上游可以连接。</span></li><li><strong>手工启用模型</strong><span>发现结果默认关闭，由你决定开放哪些模型。</span></li></ol>
             <pre id="provider-result" class="result-output" hidden></pre>
           </aside>
         </div>
@@ -823,11 +855,12 @@
           <div>
             <p class="section-kicker">Catalog</p>
             <h2 id="models-heading">模型</h2>
-            <p class="section-description">切换会立即提交 PATCH，并刷新控制面 generation。上游已移除的模型不可路由。</p>
+            <p class="section-description">启用后立即可用，无需重启。上游已移除的模型不会进入路由。</p>
           </div>
           <button id="refresh-models" class="button button-small" type="button">刷新模型</button>
         </div>
 
+        <div class="catalog-toolbar"><label class="search-field" for="model-search"><span aria-hidden="true">⌕</span><input id="model-search" type="search" placeholder="搜索模型或服务商" aria-label="搜索模型或服务商" autocomplete="off"></label><span id="model-search-count" class="hint" role="status"></span></div>
         <div class="table-shell">
           <table>
             <caption class="sr-only">模型目录</caption>
@@ -837,8 +870,8 @@
                 <th scope="col">服务商</th>
                 <th scope="col">启用</th>
                 <th scope="col">上游状态</th>
-                <th scope="col">Tools</th>
-                <th scope="col">Vision</th>
+                <th scope="col">工具调用</th>
+                <th scope="col">图片输入</th>
               </tr>
             </thead>
             <tbody id="models-body">
@@ -853,7 +886,7 @@
           <div>
             <p class="section-kicker">Routing</p>
             <h2 id="routing-heading">路由组</h2>
-            <p class="section-description">从已加载模型中选择成员。提交时使用内部模型 ID，列表按公共模型 ID 展示。</p>
+            <p class="section-description">组合多个模型，按优先级与权重选择；首包前失败时可切换其他成员。</p>
           </div>
           <button id="refresh-routing-groups" class="button button-small" type="button">刷新路由组</button>
         </div>
@@ -893,8 +926,8 @@
                   <th scope="col">选择</th>
                   <th scope="col">公共模型 ID</th>
                   <th scope="col">服务商</th>
-                  <th scope="col">Priority</th>
-                  <th scope="col">Weight</th>
+                  <th scope="col">优先级</th>
+                  <th scope="col">权重</th>
                   <th scope="col">成员启用</th>
                 </tr>
               </thead>
@@ -1014,5 +1047,17 @@
       </main>
     </div>
   </div>
+  <button id="sidebar-backdrop" class="sidebar-backdrop" type="button" aria-label="关闭导航" tabindex="-1" hidden></button>
+  <dialog id="preferences-dialog" class="preferences-dialog" aria-labelledby="preferences-title">
+    <div class="dialog-heading"><div><p class="section-kicker">PERSONALIZE</p><h2 id="preferences-title">界面与声音</h2></div><button id="close-preferences" class="icon-button" type="button" aria-label="关闭界面设置">×</button></div>
+    <p class="hint">偏好只保存在当前浏览器，不包含配置或凭据。</p>
+    <label class="preference-row" for="sound-enabled"><span><strong>轻触音效</strong><span class="hint">按钮悬停、点击与键盘操作的短促反馈</span></span><input id="sound-enabled" class="toggle" type="checkbox" checked></label>
+    <label class="field volume-field" for="sound-volume"><span>音量 <output id="sound-volume-value" for="sound-volume">40%</output></span><input id="sound-volume" type="range" min="0" max="100" value="40" step="5"></label>
+    <button id="preview-sound" class="button" type="button">试听轻触声</button>
+    <p id="sound-status" class="hint" role="status"></p>
+    <label class="preference-row" for="motion-enabled"><span><strong>页面动效</strong><span id="motion-hint" class="hint">短暂的像素网格切换，随时可以关闭</span></span><input id="motion-enabled" class="toggle" type="checkbox" checked></label>
+    <p id="preference-storage-status" class="hint" role="status"></p>
+  </dialog>
+  <div id="pixel-transition" class="pixel-transition" aria-hidden="true"></div>
 </body>
 </html>

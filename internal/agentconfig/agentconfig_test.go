@@ -226,20 +226,45 @@ func TestCodexApplyPreservesCommentsAndOtherSections(t *testing.T) {
 	home := t.TempDir()
 	dataDir := t.TempDir()
 	path := filepath.Join(home, ".codex", "config.toml")
+	catalogPath := filepath.Join(home, ".codex", "agentmesh-models.json")
 	original := `# keep this comment
 model = "old-model" # inline note
 model_provider = "custom"
 approval_policy = "on-request"
 
+[projects."C:\\demo\\[repo]"]
+trust_level = "trusted"
+
+[mcp_servers.demo]
+command = "npx"
+
 # custom provider stays untouched
 [model_providers.custom]
 name = "Custom"
 base_url = "https://example.invalid/v1"
+experimental_bearer_token = "old-custom-secret"
 `
 	writeFixture(t, path, original)
-	result, err := Apply(Env{Home: home}, dataDir, "codex", Target{
-		Model: "groq/llama-3.3-70b", BaseURL: "http://127.0.0.1:18080",
-	})
+	target := Target{
+		Model:           "workbuddy/deepseek-v4.1-flash",
+		BaseURL:         "http://127.0.0.1:18080",
+		APIKey:          "agm_local_secret_token_123456",
+		ReasoningEffort: "high",
+	}
+	preview, err := Preview(Env{Home: home}, "codex", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{preview.Before, preview.After, preview.Diff} {
+		if strings.Contains(field, "agm_local_secret_token_123456") || strings.Contains(field, "old-custom-secret") {
+			t.Fatalf("codex preview leaked secret:\n%s", field)
+		}
+	}
+	if !strings.Contains(preview.After, "{{REDACTED}}") {
+		t.Fatalf("codex preview missing {{REDACTED}}:\n%s", preview.After)
+	}
+
+	result, err := Apply(Env{Home: home}, dataDir, "codex", target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,28 +274,37 @@ base_url = "https://example.invalid/v1"
 	updated := readFixture(t, path)
 	for _, want := range []string{
 		"# keep this comment",
-		`model = "groq/llama-3.3-70b"`,
+		`model = "workbuddy/deepseek-v4.1-flash"`,
+		`model_reasoning_effort = "high"`,
 		`model_provider = "agentmesh"`,
+		`model_catalog_json =`,
 		`approval_policy = "on-request"`,
+		`[projects."C:\\demo\\[repo]"]`,
+		`[mcp_servers.demo]`,
 		`[model_providers.custom]`,
 		`base_url = "https://example.invalid/v1"`,
 		`[model_providers.agentmesh]`,
+		`name = "AgentMesh"`,
 		`base_url = "http://127.0.0.1:18080/v1"`,
-		`env_key = "AGENTMESH_API_KEY"`,
-		`wire_api = "chat"`,
+		`wire_api = "responses"`,
+		`experimental_bearer_token = "agm_local_secret_token_123456"`,
 	} {
 		if !strings.Contains(updated, want) {
 			t.Fatalf("missing %q in:\n%s", want, updated)
 		}
 	}
-	if strings.Contains(updated, "old-model") {
-		t.Fatalf("old model remained:\n%s", updated)
+	if strings.Contains(updated, `wire_api = "chat"`) || strings.Contains(updated, "old-model") {
+		t.Fatalf("unexpected legacy codex config:\n%s", updated)
+	}
+	catRaw := readFixture(t, catalogPath)
+	if !strings.Contains(catRaw, `"slug": "workbuddy/deepseek-v4.1-flash"`) || !strings.Contains(catRaw, `"base_instructions"`) {
+		t.Fatalf("unexpected agentmesh-models.json:\n%s", catRaw)
 	}
 	current, err := readCodex([]byte(updated))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if current.Model != "groq/llama-3.3-70b" || current.Provider != "agentmesh" {
+	if current.Model != "workbuddy/deepseek-v4.1-flash" || current.Provider != "agentmesh" || current.ReasoningEffort != "high" {
 		t.Fatalf("read back = %+v", current)
 	}
 	if _, err := Rollback(Env{Home: home}, dataDir, "codex", result.BackupID); err != nil {
@@ -279,13 +313,17 @@ base_url = "https://example.invalid/v1"
 	if got := readFixture(t, path); got != original {
 		t.Fatalf("rollback mismatch:\n%s", got)
 	}
+	if _, err := os.Stat(catalogPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected newly created agentmesh-models.json to be removed on rollback, got %v", err)
+	}
 }
 
 func TestCodexCreatesNewFileAndRollbackRemovesIt(t *testing.T) {
-	home := t.TempDir()
+	codexHome := filepath.Join(t.TempDir(), "isolated-codex")
 	dataDir := t.TempDir()
-	path := filepath.Join(home, ".codex", "config.toml")
-	result, err := Apply(Env{Home: home}, dataDir, "codex", Target{
+	path := filepath.Join(codexHome, "config.toml")
+	catalogPath := filepath.Join(codexHome, "agentmesh-models.json")
+	result, err := Apply(Env{CodexHome: codexHome}, dataDir, "codex", Target{
 		Model: "local/model", BaseURL: "http://127.0.0.1:18080",
 	})
 	if err != nil {
@@ -296,14 +334,21 @@ func TestCodexCreatesNewFileAndRollbackRemovesIt(t *testing.T) {
 	}
 	updated := readFixture(t, path)
 	if !strings.Contains(updated, `model = "local/model"`) ||
+		!strings.Contains(updated, `wire_api = "responses"`) ||
 		!strings.Contains(updated, `[model_providers.agentmesh]`) {
 		t.Fatalf("unexpected codex config:\n%s", updated)
 	}
-	if _, err := Rollback(Env{Home: home}, dataDir, "codex", result.BackupID); err != nil {
+	if _, err := os.Stat(catalogPath); err != nil {
+		t.Fatalf("expected agentmesh-models.json to exist: %v", err)
+	}
+	if _, err := Rollback(Env{CodexHome: codexHome}, dataDir, "codex", result.BackupID); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected file removal, got %v", err)
+	}
+	if _, err := os.Stat(catalogPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected catalog removal, got %v", err)
 	}
 }
 
@@ -345,5 +390,55 @@ func TestApplyWithoutChangeDoesNotCreateBackup(t *testing.T) {
 	}
 	if got := readFixture(t, path); got != first {
 		t.Fatal("idempotent apply changed the file")
+	}
+}
+
+func TestTopLevelInsertionDoesNotSplitMultilineArray(t *testing.T) {
+	raw := []byte(`# keep
+notify = [
+  "desktop",
+  "webhook",
+]
+
+[model_providers.custom]
+name = "Custom"
+`)
+	out := string(tomlSetTopLevel(raw, "model", "agentmesh/model"))
+	lines := strings.Split(out, "\n")
+	closeArray, modelLine, sectionLine := -1, -1, -1
+	for index, line := range lines {
+		switch {
+		case strings.TrimSpace(line) == "]":
+			closeArray = index
+		case strings.HasPrefix(line, `model = "agentmesh/model"`):
+			modelLine = index
+		case strings.TrimSpace(line) == "[model_providers.custom]":
+			sectionLine = index
+		}
+	}
+	if closeArray < 0 || modelLine < 0 || sectionLine < 0 {
+		t.Fatalf("missing expected TOML lines:\n%s", out)
+	}
+	if !(closeArray < modelLine && modelLine < sectionLine) {
+		t.Fatalf("top-level key inserted before multiline array completed:\n%s", out)
+	}
+	if !strings.Contains(out, "\"desktop\",\n  \"webhook\",\n]") {
+		t.Fatalf("multiline array was changed:\n%s", out)
+	}
+}
+
+func TestRejectUnsafePathChecksAncestors(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, ".config")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Skipf("symlink creation unavailable: %v", err)
+	}
+	err := rejectUnsafePath(filepath.Join(link, "opencode", "opencode.json"))
+	if !errors.Is(err, ErrUnsafePath) {
+		t.Fatalf("ancestor symlink error = %v, want %v", err, ErrUnsafePath)
 	}
 }

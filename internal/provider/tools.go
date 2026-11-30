@@ -47,13 +47,23 @@ func HasTools(r ChatRequest) bool {
 	return false
 }
 func ValidateChat(r ChatRequest) error {
-	if ValidateMessages(r.Messages) != nil || len(r.Tools) > 64 {
+	maxTools := 64
+	maxDesc := 8192
+	maxParams := 32 << 10
+	maxText := MaxTextBytes
+	if r.AgentMode {
+		maxTools = MaxAgentTools
+		maxDesc = 64 << 10
+		maxParams = 256 << 10
+		maxText = MaxAgentTextBytes
+	}
+	if ValidateMessagesWithPolicy(r.Messages, r.AgentMode) != nil || len(r.Tools) > maxTools {
 		return ErrProtocol
 	}
 	names := map[string]bool{}
 	for _, t := range r.Tools {
 		var schema map[string]json.RawMessage
-		if t.Type != "function" || !functionName.MatchString(t.Function.Name) || names[t.Function.Name] || len(t.Function.Description) > 8192 || len(t.Function.Parameters) > 32<<10 || json.Unmarshal(t.Function.Parameters, &schema) != nil || string(schema["type"]) != `"object"` {
+		if t.Type != "function" || !functionName.MatchString(t.Function.Name) || names[t.Function.Name] || len(t.Function.Description) > maxDesc || len(t.Function.Parameters) > maxParams || json.Unmarshal(t.Function.Parameters, &schema) != nil || string(schema["type"]) != `"object"` {
 			return ErrProtocol
 		}
 		names[t.Function.Name] = true
@@ -108,7 +118,7 @@ func ValidateChat(r ChatRequest) error {
 			return ErrProtocol
 		}
 	}
-	if InputBound(BudgetMessages(r)) > MaxTextBytes {
+	if InputBound(BudgetMessages(r)) > maxText {
 		return ErrProtocol
 	}
 	return nil
@@ -129,6 +139,7 @@ func BudgetMessages(r ChatRequest) []Message {
 func (c Chunk) OutputText() string {
 	var b strings.Builder
 	b.WriteString(c.Delta)
+	b.WriteString(c.ReasoningDelta)
 	for _, t := range c.ToolCalls {
 		b.WriteString(t.Function.Name)
 		b.WriteString(t.Function.Arguments)
@@ -139,16 +150,26 @@ func (c Chunk) OutputText() string {
 // Tool arguments remain fragments while streaming. Only terminal validation
 // parses the accumulated object; no tool is ever executed by the gateway.
 type ToolStream struct {
-	Calls map[int]ToolCall
-	Bytes int
+	Calls    map[int]ToolCall
+	Bytes    int
+	MaxBytes int
+	MaxCalls int
 }
 
 func (t *ToolStream) Add(ds []ToolCallDelta) error {
 	if t.Calls == nil {
 		t.Calls = map[int]ToolCall{}
 	}
+	maxCalls := t.MaxCalls
+	if maxCalls <= 0 {
+		maxCalls = 16
+	}
+	maxBytes := t.MaxBytes
+	if maxBytes <= 0 {
+		maxBytes = 64 << 10
+	}
 	for _, d := range ds {
-		if d.Index < 0 || d.Index >= 16 || (d.Type != "" && d.Type != "function") {
+		if d.Index < 0 || d.Index >= maxCalls || (d.Type != "" && d.Type != "function") {
 			return ErrProtocol
 		}
 		c := t.Calls[d.Index]
@@ -170,7 +191,7 @@ func (t *ToolStream) Add(ds []ToolCallDelta) error {
 		c.Type = "function"
 		c.Function.Arguments += d.Function.Arguments
 		t.Bytes += len(d.ID) + len(d.Function.Name) + len(d.Function.Arguments)
-		if t.Bytes > 64<<10 {
+		if t.Bytes > maxBytes {
 			return ErrProtocol
 		}
 		t.Calls[d.Index] = c
