@@ -118,6 +118,12 @@ func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/admin/library" || strings.HasPrefix(r.URL.Path, "/admin/library/"):
 		s.handleLibrary(w, r)
 		return
+	case r.URL.Path == "/admin/presets" || strings.HasPrefix(r.URL.Path, "/admin/presets/"):
+		s.handlePresets(w, r)
+		return
+	case r.URL.Path == "/admin/profiles" || strings.HasPrefix(r.URL.Path, "/admin/profiles/"):
+		s.handleProfiles(w, r)
+		return
 	}
 	if r.Method == http.MethodGet || r.Method == http.MethodHead {
 		// The login shell and its static assets must load before a session

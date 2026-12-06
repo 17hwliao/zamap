@@ -98,7 +98,7 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			return
 		}
 		target := s.buildAgentTarget(agentID, input.agentTargetInput)
-		result, err := agentconfig.Apply(env, s.app.cfg.DataDir, agentID, target)
+		result, err := agentconfig.Connect(env, s.app.cfg.DataDir, agentID, target)
 		if err != nil {
 			s.app.manager.Audit(r.Context(), sessionActor(session), "agent.configure", agentID, "error", err.Error())
 			writeAgentError(w, err)
@@ -108,6 +108,43 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			_ = s.app.store.SetMeta(r.Context(), metaCodexDefaultModel, strings.TrimSpace(input.Model))
 		}
 		s.app.manager.Audit(r.Context(), sessionActor(session), "agent.configure", agentID, "ok", result.Path)
+		writeJSON(w, http.StatusOK, result)
+	case "drift":
+		if r.Method != http.MethodGet {
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+			return
+		}
+		status, err := agentconfig.Drift(env, s.app.cfg.DataDir, agentID)
+		if err != nil {
+			writeAgentError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, status)
+	case "disconnect":
+		if r.Method != http.MethodPost {
+			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+			return
+		}
+		var input struct {
+			Confirm bool `json:"confirm"`
+		}
+		if r.ContentLength != 0 {
+			if err := decodeJSON(r, &input); err != nil {
+				writeError(w, http.StatusBadRequest, "invalid_json")
+				return
+			}
+		}
+		if !input.Confirm {
+			writeError(w, http.StatusUnprocessableEntity, "agent_disconnect_requires_confirm")
+			return
+		}
+		result, err := agentconfig.Disconnect(env, s.app.cfg.DataDir, agentID)
+		if err != nil {
+			s.app.manager.Audit(r.Context(), sessionActor(session), "agent.disconnect", agentID, "error", err.Error())
+			writeAgentError(w, err)
+			return
+		}
+		s.app.manager.Audit(r.Context(), sessionActor(session), "agent.disconnect", agentID, "ok", result.Path)
 		writeJSON(w, http.StatusOK, result)
 	case "backups":
 		if r.Method != http.MethodGet {
@@ -204,6 +241,8 @@ func writeAgentError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusUnprocessableEntity, "agent_json_comments_unsupported")
 	case errors.Is(err, agentconfig.ErrUnsafePath):
 		writeError(w, http.StatusForbidden, "agent_unsafe_path")
+	case errors.Is(err, agentconfig.ErrNotConnected):
+		writeError(w, http.StatusConflict, "agent_not_connected")
 	case errors.Is(err, os.ErrNotExist):
 		writeError(w, http.StatusNotFound, "agent_backup_not_found")
 	case errors.Is(err, errAgentModelNotAvailable):

@@ -20,6 +20,8 @@ type middlewareUpstream struct {
 
 type middlewareRecord struct {
 	Model    string `json:"model"`
+        Temperature *float64 `json:"temperature"`
+        TopP        *float64 `json:"top_p"`
 	Messages []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
@@ -214,4 +216,187 @@ func TestS35jMiddlewareDisabledPassThrough(t *testing.T) {
 	if status != http.StatusOK || !strings.Contains(body, "hello from mock") {
 		t.Fatalf("disabled middleware status=%d body=%s", status, body)
 	}
+}
+
+type middlewareUpstreamWithContent struct {
+	*middlewareUpstream
+	Content string
+	Reasoning string
+}
+
+func newMiddlewareUpstreamWithContent(t *testing.T, content, reasoning string) *middlewareUpstreamWithContent {
+	t.Helper()
+	wrapper := &middlewareUpstreamWithContent{Content: content, Reasoning: reasoning}
+	wrapper.middlewareUpstream = &middlewareUpstream{}
+	wrapper.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" && r.URL.Path != "/v1/chat/completions" {
+			wrapper.writeModels(w)
+			return
+		}
+		var record middlewareRecord
+		raw, _ := io.ReadAll(r.Body)
+		if json.Unmarshal(raw, &record) != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		wrapper.records = append(wrapper.records, record)
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		if reasoning != "" {
+			_, _ = w.Write([]byte("data: " + mustMiddlewareJSON(map[string]any{
+				"id": "chatcmpl-reason", "object": "chat.completion.chunk",
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"reasoning_content": reasoning}}},
+			}) + "\n\n"))
+		}
+		_, _ = w.Write([]byte("data: " + mustMiddlewareJSON(map[string]any{
+			"id": "chatcmpl-content", "object": "chat.completion.chunk",
+			"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": content}}},
+		}) + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	t.Cleanup(wrapper.server.Close)
+	return wrapper
+}
+
+func mustMiddlewareJSON(value any) string {
+	raw, _ := json.Marshal(value)
+	return string(raw)
+}
+
+func TestMiddlewareParamOverridesAndWordGuard(t *testing.T) {
+	upstream := newMiddlewareUpstreamWithContent(t, "the secret launch code is hidden", "")
+	app := newApp(t, t.TempDir())
+	defer app.Close(context.Background())
+	adminServer := httptest.NewServer(app.AdminHandler())
+	defer adminServer.Close()
+	dataServer := httptest.NewServer(app.DataHandler())
+	defer dataServer.Close()
+	admin := newAdminClient(t, adminServer.URL, app.AdminToken())
+	key := app.LocalKeyOnce()
+
+	raw := admin.must(http.MethodPost, "/admin/providers", map[string]any{
+		"slug": "ext", "name": "Ext Upstream", "base_url": upstream.server.URL, "auth_type": "none",
+	}, http.StatusCreated)
+	var provider map[string]any
+	_ = json.Unmarshal(raw, &provider)
+	providerID, _ := provider["id"].(string)
+	admin.must(http.MethodPost, "/admin/providers/"+providerID+"/discover", nil, http.StatusOK)
+	rawModels := admin.must(http.MethodGet, "/admin/models", nil, http.StatusOK)
+	var models struct {
+		Data []map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(rawModels, &models)
+	modelID := ""
+	for _, model := range models.Data {
+		if model["public_id"] == "ext/target-model" {
+			modelID, _ = model["id"].(string)
+		}
+	}
+	admin.must(http.MethodPatch, "/admin/models/"+modelID, map[string]any{"enabled": true}, http.StatusOK)
+
+	// param override: set temperature, delete top_p
+	admin.must(http.MethodPut, "/admin/middleware", map[string]any{
+		"enabled": true,
+		"param_overrides": []map[string]any{
+			{"match_model": "ext/target-model", "action": "set", "path": "temperature", "value": 0.2},
+			{"match_model": "ext/target-model", "action": "delete", "path": "top_p"},
+		},
+	}, http.StatusOK)
+	body := `{"model":"ext/target-model","stream":true,"top_p":0.9,"messages":[{"role":"user","content":"hi"}]}`
+	request, _ := http.NewRequest(http.MethodPost, dataServer.URL+"/v1/chat/completions", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawBody, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("param override status=%d body=%s", response.StatusCode, rawBody)
+	}
+	record := upstream.request()
+	if record.Temperature == nil || *record.Temperature != 0.2 {
+		t.Fatalf("temperature override not applied: %+v", record)
+	}
+	if record.TopP != nil {
+		t.Fatalf("top_p should have been deleted: %+v", record)
+	}
+
+	// word guard block: request containing a forbidden word is rejected
+	admin.must(http.MethodPut, "/admin/middleware", map[string]any{
+		"enabled": true,
+		"word_guard": map[string]any{"enabled": true, "action": "block", "words": []string{"forbidden-word"}},
+	}, http.StatusOK)
+	status, respBody := chatRequestWithBody(t, dataServer.URL, key, `{"model":"ext/target-model","stream":true,"messages":[{"role":"user","content":"please mention forbidden-word here"}]}`)
+	if status != http.StatusUnprocessableEntity || !strings.Contains(respBody, "middleware_word_guard_blocked") {
+		t.Fatalf("word guard block status=%d body=%s", status, respBody)
+	}
+
+	// word guard mask: response text is masked
+	admin.must(http.MethodPut, "/admin/middleware", map[string]any{
+		"enabled": true,
+		"word_guard": map[string]any{"enabled": true, "action": "mask", "words": []string{"secret"}, "replacement": "***"},
+	}, http.StatusOK)
+	status, respBody = chatRequestWithBody(t, dataServer.URL, key, `{"model":"ext/target-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK || !strings.Contains(respBody, "*** launch code") {
+		t.Fatalf("word guard mask status=%d body=%s", status, respBody)
+	}
+}
+
+func TestMiddlewareThinkTags(t *testing.T) {
+	upstream := newMiddlewareUpstreamWithContent(t, "<think>internal plan</think>the answer", "")
+	app := newApp(t, t.TempDir())
+	defer app.Close(context.Background())
+	adminServer := httptest.NewServer(app.AdminHandler())
+	defer adminServer.Close()
+	dataServer := httptest.NewServer(app.DataHandler())
+	defer dataServer.Close()
+	admin := newAdminClient(t, adminServer.URL, app.AdminToken())
+	key := app.LocalKeyOnce()
+	raw := admin.must(http.MethodPost, "/admin/providers", map[string]any{
+		"slug": "think", "name": "Think Upstream", "base_url": upstream.server.URL, "auth_type": "none",
+	}, http.StatusCreated)
+	var provider map[string]any
+	_ = json.Unmarshal(raw, &provider)
+	providerID, _ := provider["id"].(string)
+	admin.must(http.MethodPost, "/admin/providers/"+providerID+"/discover", nil, http.StatusOK)
+	rawModels := admin.must(http.MethodGet, "/admin/models", nil, http.StatusOK)
+	var models struct {
+		Data []map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(rawModels, &models)
+	modelID := ""
+	for _, model := range models.Data {
+		if model["public_id"] == "think/target-model" {
+			modelID, _ = model["id"].(string)
+		}
+	}
+	admin.must(http.MethodPatch, "/admin/models/"+modelID, map[string]any{"enabled": true}, http.StatusOK)
+
+	admin.must(http.MethodPut, "/admin/middleware", map[string]any{
+		"enabled": true,
+		"think_tags": map[string]any{"enabled": true, "mode": "extract"},
+	}, http.StatusOK)
+	status, body := chatRequestWithBody(t, dataServer.URL, key, `{"model":"think/target-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
+	if status != http.StatusOK {
+		t.Fatalf("think extract status=%d body=%s", status, body)
+	}
+	if !strings.Contains(body, `"reasoning_content":"internal plan"`) || strings.Contains(body, "<think>") {
+		t.Fatalf("think extract failed: %s", body)
+	}
+}
+
+func chatRequestWithBody(t *testing.T, url, key, body string) (int, string) {
+	t.Helper()
+	request, _ := http.NewRequest(http.MethodPost, url+"/v1/chat/completions", strings.NewReader(body))
+	request.Header.Set("Authorization", "Bearer "+key)
+	request.Header.Set("Content-Type", "application/json")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer response.Body.Close()
+	raw, _ := io.ReadAll(response.Body)
+	return response.StatusCode, string(raw)
 }

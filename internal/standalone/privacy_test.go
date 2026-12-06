@@ -285,3 +285,93 @@ func privacyChat(t *testing.T, url, key, model, content string, stream bool) (in
 	raw, _ := io.ReadAll(response.Body)
 	return response.StatusCode, string(raw)
 }
+
+func TestPrivacyWarnNeverMaskAndPerKeyProfile(t *testing.T) {
+	upstream := newPrivacyUpstream(t)
+	app := newApp(t, t.TempDir())
+	defer app.Close(context.Background())
+	adminServer := httptest.NewServer(app.AdminHandler())
+	defer adminServer.Close()
+	dataServer := httptest.NewServer(app.DataHandler())
+	defer dataServer.Close()
+	admin := newAdminClient(t, adminServer.URL, app.AdminToken())
+	localKey := app.LocalKeyOnce()
+
+	rawProvider := admin.must(http.MethodPost, "/admin/providers", map[string]any{
+		"slug": "pv", "name": "PV Echo", "base_url": upstream.URL(), "auth_type": "none",
+	}, http.StatusCreated)
+	var provider map[string]any
+	_ = json.Unmarshal(rawProvider, &provider)
+	providerID, _ := provider["id"].(string)
+	admin.must(http.MethodPost, "/admin/providers/"+providerID+"/discover", nil, http.StatusOK)
+	rawModels := admin.must(http.MethodGet, "/admin/models", nil, http.StatusOK)
+	var models struct {
+		Data []map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(rawModels, &models)
+	modelID := ""
+	for _, model := range models.Data {
+		if model["public_id"] == "pv/echo-model" {
+			modelID, _ = model["id"].(string)
+		}
+	}
+	admin.must(http.MethodPatch, "/admin/models/"+modelID, map[string]any{"enabled": true}, http.StatusOK)
+
+	sensitive := "email alice@example.com"
+	admin.must(http.MethodPut, "/admin/privacy", map[string]any{
+		"enabled": true, "action": "warn", "categories": []string{"email"},
+	}, http.StatusOK)
+	status, body := privacyChat(t, dataServer.URL, localKey, "pv/echo-model", sensitive, false)
+	if status != http.StatusOK {
+		t.Fatalf("warn status=%d body=%s", status, body)
+	}
+	if !strings.Contains(body, "alice@example.com") {
+		t.Fatalf("warn must not modify content: %s", body)
+	}
+	if len(upstream.requests()) != 1 || !strings.Contains(upstream.requests()[0], "alice@example.com") {
+		t.Fatalf("warn must pass plaintext upstream: %v", upstream.requests())
+	}
+
+	admin.must(http.MethodPut, "/admin/privacy", map[string]any{
+		"enabled": true, "action": "mask", "categories": []string{"email"},
+		"never_mask": []string{"alice@example.com"},
+	}, http.StatusOK)
+	status, body = privacyChat(t, dataServer.URL, localKey, "pv/echo-model", sensitive, false)
+	if status != http.StatusOK {
+		t.Fatalf("never_mask status=%d body=%s", status, body)
+	}
+	if strings.Contains(upstream.requests()[1], "AGM_PRIV_") {
+		t.Fatalf("never_mask value was masked: %s", upstream.requests()[1])
+	}
+
+	admin.must(http.MethodPut, "/admin/privacy", map[string]any{
+		"enabled": true, "action": "mask", "categories": []string{"email"},
+		"key_profiles": map[string]any{"key-relaxed": map[string]any{"action": "warn"}},
+	}, http.StatusOK)
+	relaxedRaw := admin.must(http.MethodPost, "/admin/client-keys", map[string]any{"name": "relaxed"}, http.StatusCreated)
+	var relaxed struct {
+		Plaintext string `json:"plaintext_key"`
+	}
+	_ = json.Unmarshal(relaxedRaw, &relaxed)
+	var keyList struct {
+		Data []map[string]any `json:"data"`
+	}
+	_ = json.Unmarshal(admin.must(http.MethodGet, "/admin/client-keys", nil, http.StatusOK), &keyList)
+	keyID := ""
+	for _, item := range keyList.Data {
+		if item["name"] == "relaxed" {
+			keyID, _ = item["id"].(string)
+		}
+	}
+	admin.must(http.MethodPut, "/admin/privacy", map[string]any{
+		"enabled": true, "action": "mask", "categories": []string{"email"},
+		"key_profiles": map[string]any{keyID: map[string]any{"action": "warn"}},
+	}, http.StatusOK)
+	status, body = privacyChat(t, dataServer.URL, relaxed.Plaintext, "pv/echo-model", "email bob@example.com", false)
+	if status != http.StatusOK || !strings.Contains(body, "bob@example.com") {
+		t.Fatalf("per-key warn status=%d body=%s", status, body)
+	}
+	if last := upstream.requests()[len(upstream.requests())-1]; strings.Contains(last, "AGM_PRIV_") {
+		t.Fatalf("per-key warn must pass plaintext: %s", last)
+	}
+}

@@ -14,6 +14,7 @@ import (
 
 const (
 	PrivacyActionMask  = "mask"
+	PrivacyActionWarn  = "warn"
 	PrivacyActionBlock = "block"
 )
 
@@ -46,6 +47,8 @@ func (m *Manager) storePrivacy(settings catalog.PrivacySettings) {
 	copy := settings
 	copy.Categories = append([]string(nil), settings.Categories...)
 	copy.CustomWords = append([]string(nil), settings.CustomWords...)
+	copy.NeverMask = append([]string(nil), settings.NeverMask...)
+	copy.KeyProfiles = cloneKeyPrivacyOverrides(settings.KeyProfiles)
 	m.privacySettings.Store(&copy)
 	m.privacyDetector.Store(privacy.NewDetector(copy.Categories, copy.CustomWords))
 }
@@ -58,6 +61,8 @@ func (m *Manager) PrivacySettings() catalog.PrivacySettings {
 	copy := *settings
 	copy.Categories = append([]string(nil), settings.Categories...)
 	copy.CustomWords = append([]string(nil), settings.CustomWords...)
+	copy.NeverMask = append([]string(nil), settings.NeverMask...)
+	copy.KeyProfiles = cloneKeyPrivacyOverrides(settings.KeyProfiles)
 	return copy
 }
 
@@ -94,7 +99,7 @@ func normalizePrivacySettings(settings catalog.PrivacySettings) (catalog.Privacy
 	if settings.Action == "" {
 		settings.Action = PrivacyActionMask
 	}
-	if settings.Action != PrivacyActionMask && settings.Action != PrivacyActionBlock {
+	if settings.Action != PrivacyActionMask && settings.Action != PrivacyActionWarn && settings.Action != PrivacyActionBlock {
 		return catalog.PrivacySettings{}, errors.New("privacy_action_invalid")
 	}
 	if settings.Categories == nil {
@@ -130,5 +135,85 @@ func normalizePrivacySettings(settings catalog.PrivacySettings) (catalog.Privacy
 		words = append(words, word)
 	}
 	settings.CustomWords = words
+
+	if len(settings.NeverMask) > 500 {
+		return catalog.PrivacySettings{}, errors.New("privacy_never_mask_limit")
+	}
+	neverMask := make([]string, 0, len(settings.NeverMask))
+	seenNever := map[string]bool{}
+	for _, value := range settings.NeverMask {
+		value = strings.TrimSpace(value)
+		if value == "" || len(value) > 256 || seenNever[value] {
+			continue
+		}
+		seenNever[value] = true
+		neverMask = append(neverMask, value)
+	}
+	settings.NeverMask = neverMask
+
+	if len(settings.KeyProfiles) > 500 {
+		return catalog.PrivacySettings{}, errors.New("privacy_key_profiles_limit")
+	}
+	profiles := make(map[string]catalog.KeyPrivacyOverride, len(settings.KeyProfiles))
+	for keyID, override := range settings.KeyProfiles {
+		keyID = strings.TrimSpace(keyID)
+		if keyID == "" {
+			continue
+		}
+		override.Action = strings.ToLower(strings.TrimSpace(override.Action))
+		if override.Action != "" && override.Action != PrivacyActionMask &&
+			override.Action != PrivacyActionWarn && override.Action != PrivacyActionBlock {
+			return catalog.PrivacySettings{}, errors.New("privacy_action_invalid")
+		}
+		if override.Enabled == nil && override.Action == "" {
+			continue
+		}
+		profiles[keyID] = override
+	}
+	settings.KeyProfiles = profiles
 	return settings, nil
+}
+
+func cloneKeyPrivacyOverrides(value map[string]catalog.KeyPrivacyOverride) map[string]catalog.KeyPrivacyOverride {
+	if value == nil {
+		return nil
+	}
+	out := make(map[string]catalog.KeyPrivacyOverride, len(value))
+	for key, item := range value {
+		if item.Enabled != nil {
+			enabled := *item.Enabled
+			item.Enabled = &enabled
+		}
+		out[key] = item
+	}
+	return out
+}
+
+// privacyPolicyFor resolves the effective policy for one client key, applying
+// its per-key profile on top of the global settings.
+func privacyPolicyFor(settings catalog.PrivacySettings, keyID string) (enabled bool, action string) {
+	enabled, action = settings.Enabled, settings.Action
+	if override, ok := settings.KeyProfiles[keyID]; ok {
+		if override.Enabled != nil {
+			enabled = *override.Enabled
+		}
+		if override.Action != "" {
+			action = override.Action
+		}
+	}
+	return enabled, action
+}
+
+// privacyNeverMasked reports whether the exact detected value is whitelisted.
+func privacyNeverMasked(settings catalog.PrivacySettings, value string) bool {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	for _, allowed := range settings.NeverMask {
+		if allowed == value {
+			return true
+		}
+	}
+	return false
 }

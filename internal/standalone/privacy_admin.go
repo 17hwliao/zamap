@@ -75,6 +75,20 @@ func previewPrivacy(text string, settings catalog.PrivacySettings, detector *pri
 		return nil, errors.New("privacy_detector_unavailable")
 	}
 	matches := detector.Detect(text)
+	if len(settings.NeverMask) > 0 && len(matches) > 0 {
+		allowed := map[string]bool{}
+		for _, value := range settings.NeverMask {
+			allowed[value] = true
+		}
+		filtered := matches[:0]
+		for _, match := range matches {
+			if allowed[strings.TrimSpace(text[match.Start:match.End])] {
+				continue
+			}
+			filtered = append(filtered, match)
+		}
+		matches = filtered
+	}
 	categories := map[string]int{}
 	for _, match := range matches {
 		categories[match.Category]++

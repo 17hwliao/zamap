@@ -5,16 +5,17 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 )
 
 func GetPrivacySettings(ctx context.Context, q Queryer) (PrivacySettings, error) {
 	var settings PrivacySettings
 	var enabled int
-	var categories, customWords, updated string
-	err := q.QueryRowContext(ctx, `SELECT enabled,action,categories,custom_words,updated_at
+	var categories, customWords, neverMask, keyProfiles, updated string
+	err := q.QueryRowContext(ctx, `SELECT enabled,action,categories,custom_words,never_mask,key_profiles,updated_at
 		FROM privacy_settings WHERE id=1`).Scan(
-		&enabled, &settings.Action, &categories, &customWords, &updated,
+		&enabled, &settings.Action, &categories, &customWords, &neverMask, &keyProfiles, &updated,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return PrivacySettings{}, nil
@@ -29,6 +30,16 @@ func GetPrivacySettings(ctx context.Context, q Queryer) (PrivacySettings, error)
 	if err := json.Unmarshal([]byte(customWords), &settings.CustomWords); err != nil {
 		return settings, err
 	}
+	if strings.TrimSpace(neverMask) != "" {
+		if err := json.Unmarshal([]byte(neverMask), &settings.NeverMask); err != nil {
+			return settings, err
+		}
+	}
+	if strings.TrimSpace(keyProfiles) != "" {
+		if err := json.Unmarshal([]byte(keyProfiles), &settings.KeyProfiles); err != nil {
+			return settings, err
+		}
+	}
 	settings.UpdatedAt = parseTime(updated)
 	return settings, nil
 }
@@ -42,16 +53,27 @@ func SavePrivacySettings(ctx context.Context, db *sql.DB, settings PrivacySettin
 	if err != nil {
 		return err
 	}
+	neverMask, err := json.Marshal(settings.NeverMask)
+	if err != nil {
+		return err
+	}
+	keyProfiles, err := json.Marshal(settings.KeyProfiles)
+	if err != nil {
+		return err
+	}
 	_, err = db.ExecContext(ctx, `INSERT INTO privacy_settings
-		(id,enabled,action,categories,custom_words,updated_at)
-		VALUES(1,?,?,?,?,?)
+		(id,enabled,action,categories,custom_words,never_mask,key_profiles,updated_at)
+		VALUES(1,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 			enabled=excluded.enabled,
 			action=excluded.action,
 			categories=excluded.categories,
 			custom_words=excluded.custom_words,
+			never_mask=excluded.never_mask,
+			key_profiles=excluded.key_profiles,
 			updated_at=excluded.updated_at`,
 		boolInt(settings.Enabled), settings.Action, string(categories), string(customWords),
+		string(neverMask), string(keyProfiles),
 		formatTime(settings.UpdatedAt))
 	return err
 }

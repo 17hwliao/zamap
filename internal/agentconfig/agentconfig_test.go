@@ -173,16 +173,19 @@ func TestOpenCodeCreatesNewFileAndRollbackRemovesIt(t *testing.T) {
 	}
 }
 
-func TestOpenCodeRejectsJSONComments(t *testing.T) {
+func TestOpenCodePreservesJSONComments(t *testing.T) {
 	home := t.TempDir()
 	writeFixture(t, filepath.Join(home, ".config", "opencode", "opencode.json"), `{
   // user comment
   "model": "other/model"
 }
 `)
-	_, err := Preview(Env{Home: home}, "opencode", Target{Model: "x/y", BaseURL: "http://127.0.0.1:18080"})
-	if !errors.Is(err, ErrJSONComments) {
-		t.Fatalf("err = %v", err)
+	change, err := Preview(Env{Home: home}, "opencode", Target{Model: "x/y", BaseURL: "http://127.0.0.1:18080"})
+	if err != nil {
+		t.Fatalf("preview: %v", err)
+	}
+	if !strings.Contains(change.After, "// user comment") {
+		t.Fatalf("comment lost:\n%s", change.After)
 	}
 }
 

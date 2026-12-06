@@ -43,8 +43,13 @@ type privacyMatchCount struct {
 func (a *App) privacyGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		settings := a.manager.PrivacySettings()
+		keyID := "unknown"
+		if principal, ok := identity.FromContext(r.Context()); ok && principal.ID != "" {
+			keyID = principal.ID
+		}
+		enabled, action := privacyPolicyFor(settings, keyID)
 		detector := a.manager.PrivacyDetector()
-		if !settings.Enabled || detector == nil || r.Method != http.MethodPost || r.Body == nil {
+		if !enabled || detector == nil || r.Method != http.MethodPost || r.Body == nil {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -90,7 +95,7 @@ func (a *App) privacyGuard(next http.Handler) http.Handler {
 		}
 		defer placeholders.Clear()
 		count := privacyMatchCount{Categories: map[string]int{}}
-		if err := maskPrivacyDocument(document, false, detector, placeholders, &count); err != nil {
+		if err := maskPrivacyDocument(document, false, detector, placeholders, &count, settings.NeverMask); err != nil {
 			writeError(w, http.StatusUnprocessableEntity, "privacy_mask_failed")
 			return
 		}
@@ -100,14 +105,17 @@ func (a *App) privacyGuard(next http.Handler) http.Handler {
 			return
 		}
 
-		keyID := "unknown"
-		if principal, ok := identity.FromContext(r.Context()); ok && principal.ID != "" {
-			keyID = principal.ID
-		}
 		categories := sortedPrivacyCategories(count.Categories)
-		if settings.Action == PrivacyActionBlock {
+		if action == PrivacyActionBlock {
 			_ = a.manager.RecordPrivacyEvent(r.Context(), keyID, PrivacyActionBlock, categories, count.Total)
 			writePrivacyBlocked(w, categories, count.Total)
+			return
+		}
+		if action == PrivacyActionWarn {
+			_ = a.manager.RecordPrivacyEvent(r.Context(), keyID, PrivacyActionWarn, categories, count.Total)
+			restoreBody()
+			w.Header().Set("X-Zamap-Privacy-Warn", strings.Join(categories, ","))
+			next.ServeHTTP(w, r)
 			return
 		}
 		_ = a.manager.RecordPrivacyEvent(r.Context(), keyID, PrivacyActionMask, categories, count.Total)
@@ -125,7 +133,7 @@ func (a *App) privacyGuard(next http.Handler) http.Handler {
 	})
 }
 
-func maskPrivacyDocument(value any, sensitive bool, detector *privacy.Detector, placeholders *privacy.Placeholders, count *privacyMatchCount) error {
+func maskPrivacyDocument(value any, sensitive bool, detector *privacy.Detector, placeholders *privacy.Placeholders, count *privacyMatchCount, neverMask []string) error {
 	switch current := value.(type) {
 	case string:
 		// Strings are replaced by the map or slice that owns them.
@@ -133,7 +141,7 @@ func maskPrivacyDocument(value any, sensitive bool, detector *privacy.Detector, 
 	case []any:
 		for index, item := range current {
 			if text, ok := item.(string); ok && sensitive {
-				masked, matches, err := maskPrivacyText(text, detector, placeholders)
+				masked, matches, err := maskPrivacyText(text, detector, placeholders, neverMask)
 				if err != nil {
 					return err
 				}
@@ -146,7 +154,7 @@ func maskPrivacyDocument(value any, sensitive bool, detector *privacy.Detector, 
 				}
 				continue
 			}
-			if err := maskPrivacyDocument(item, sensitive, detector, placeholders, count); err != nil {
+			if err := maskPrivacyDocument(item, sensitive, detector, placeholders, count, neverMask); err != nil {
 				return err
 			}
 		}
@@ -156,7 +164,7 @@ func maskPrivacyDocument(value any, sensitive bool, detector *privacy.Detector, 
 			normalized := strings.ToLower(strings.TrimSpace(key))
 			fieldSensitive := privacyTextFields[normalized]
 			if text, ok := item.(string); ok && fieldSensitive {
-				masked, matches, err := maskPrivacyText(text, detector, placeholders)
+				masked, matches, err := maskPrivacyText(text, detector, placeholders, neverMask)
 				if err != nil {
 					return err
 				}
@@ -169,7 +177,7 @@ func maskPrivacyDocument(value any, sensitive bool, detector *privacy.Detector, 
 				}
 				continue
 			}
-			if err := maskPrivacyDocument(item, fieldSensitive, detector, placeholders, count); err != nil {
+			if err := maskPrivacyDocument(item, fieldSensitive, detector, placeholders, count, neverMask); err != nil {
 				return err
 			}
 		}
@@ -179,10 +187,27 @@ func maskPrivacyDocument(value any, sensitive bool, detector *privacy.Detector, 
 	}
 }
 
-func maskPrivacyText(text string, detector *privacy.Detector, placeholders *privacy.Placeholders) (string, []privacy.Match, error) {
+func maskPrivacyText(text string, detector *privacy.Detector, placeholders *privacy.Placeholders, neverMask []string) (string, []privacy.Match, error) {
 	matches := detector.Detect(text)
 	if len(matches) == 0 {
 		return text, nil, nil
+	}
+	if len(neverMask) > 0 {
+		allowed := map[string]bool{}
+		for _, value := range neverMask {
+			allowed[value] = true
+		}
+		filtered := matches[:0]
+		for _, match := range matches {
+			if allowed[strings.TrimSpace(text[match.Start:match.End])] {
+				continue
+			}
+			filtered = append(filtered, match)
+		}
+		matches = filtered
+		if len(matches) == 0 {
+			return text, nil, nil
+		}
 	}
 	spans := make([]privacy.Span, 0, len(matches))
 	for _, match := range matches {

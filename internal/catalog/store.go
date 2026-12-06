@@ -76,6 +76,27 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "client_keys", "revoked_at", "TEXT"); err != nil {
 		return fmt.Errorf("catalog migration: %w", err)
 	}
+	if err := s.ensureColumn(ctx, "routing_groups", "strategy", "TEXT NOT NULL DEFAULT 'order'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "routing_groups", "affinity_mode", "TEXT NOT NULL DEFAULT 'auto'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "privacy_settings", "never_mask", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "privacy_settings", "key_profiles", "TEXT NOT NULL DEFAULT '{}'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "middleware_settings", "param_overrides", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "middleware_settings", "word_guard", "TEXT NOT NULL DEFAULT '{}'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "middleware_settings", "think_tags", "TEXT NOT NULL DEFAULT '{}'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
 	_, err := s.DB.ExecContext(ctx, `INSERT INTO catalog_metadata(key,value) VALUES(?,?)
 		ON CONFLICT(key) DO NOTHING`, MetaGeneration, "0")
 	return err
@@ -261,16 +282,22 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 	}
 	rows.Close()
 
-	rows, err = q.QueryContext(ctx, `SELECT name,description,enabled FROM routing_groups ORDER BY name`)
+	rows, err = q.QueryContext(ctx, `SELECT name,description,strategy,affinity_mode,enabled FROM routing_groups ORDER BY name`)
 	if err != nil {
 		return data, err
 	}
 	for rows.Next() {
 		var g RoutingGroup
 		var enabled int
-		if err := rows.Scan(&g.Name, &g.Description, &enabled); err != nil {
+		if err := rows.Scan(&g.Name, &g.Description, &g.Strategy, &g.AffinityMode, &enabled); err != nil {
 			rows.Close()
 			return data, err
+		}
+		if strings.TrimSpace(g.Strategy) == "" {
+			g.Strategy = "order"
+		}
+		if strings.TrimSpace(g.AffinityMode) == "" {
+			g.AffinityMode = "auto"
 		}
 		g.Enabled = enabled != 0
 		data.RoutingGroups = append(data.RoutingGroups, g)
@@ -431,6 +458,8 @@ var schemaStatements = []string{
 	`CREATE TABLE IF NOT EXISTS routing_groups (
 		name TEXT PRIMARY KEY,
 		description TEXT NOT NULL DEFAULT '',
+			strategy TEXT NOT NULL DEFAULT 'order',
+			affinity_mode TEXT NOT NULL DEFAULT 'auto',
 		enabled INTEGER NOT NULL DEFAULT 1
 	)`,
 	`CREATE TABLE IF NOT EXISTS routing_members (
@@ -475,6 +504,8 @@ var schemaStatements = []string{
 		action TEXT NOT NULL,
 		categories TEXT NOT NULL,
 		custom_words TEXT NOT NULL,
+                never_mask TEXT NOT NULL DEFAULT '[]',
+                key_profiles TEXT NOT NULL DEFAULT '{}',
 		updated_at TEXT NOT NULL
 	)`,
 	`CREATE TABLE IF NOT EXISTS privacy_events (
@@ -491,6 +522,9 @@ var schemaStatements = []string{
 		enabled INTEGER NOT NULL DEFAULT 0,
 		mappings TEXT NOT NULL DEFAULT '{}',
 		system_prompt TEXT NOT NULL DEFAULT '',
+                param_overrides TEXT NOT NULL DEFAULT '[]',
+                word_guard TEXT NOT NULL DEFAULT '{}',
+                think_tags TEXT NOT NULL DEFAULT '{}',
 		updated_at TEXT NOT NULL
 	)`,
 	`CREATE TABLE IF NOT EXISTS library_assets (

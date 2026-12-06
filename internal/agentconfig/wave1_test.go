@@ -52,8 +52,8 @@ func TestWave1All25AgentsConnectDriftDisconnectAndProfiles(t *testing.T) {
 	env := Env{Home: home, AppData: appData, LocalAppData: appData}
 
 	states := List(env)
-	if len(states) != 25 {
-		t.Fatalf("expected 25 built-in Wave 1 agents, got %d", len(states))
+	if len(states) < 25 {
+		t.Fatalf("expected >= 25 built-in agents, got %d", len(states))
 	}
 
 	target := Target{
@@ -95,8 +95,8 @@ func TestWave1All25AgentsConnectDriftDisconnectAndProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SaveProfile failed: %v", err)
 	}
-	if len(prof.Agents) != 25 {
-		t.Fatalf("expected 25 agents in profile, got %d", len(prof.Agents))
+	if len(prof.Agents) != len(states) {
+		t.Fatalf("expected %d agents in profile, got %d", len(states), len(prof.Agents))
 	}
 	listed, err := ListProfiles(backupDir)
 	if err != nil || len(listed) != 1 || listed[0].Name != "work" {
@@ -121,8 +121,8 @@ func TestWave1All25AgentsConnectDriftDisconnectAndProfiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ApplyProfile failed: %v", err)
 	}
-	if len(applied) != 25 {
-		t.Fatalf("expected 25 apply results, got %d", len(applied))
+	if len(applied) != len(states) {
+		t.Fatalf("expected %d apply results, got %d", len(states), len(applied))
 	}
 	driftAfter, err := Drift(env, backupDir, "goose")
 	if err != nil || driftAfter.Drifted {

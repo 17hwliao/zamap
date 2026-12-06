@@ -98,7 +98,7 @@ func (a *App) PreviewLibraryAsset(ctx context.Context, id, agentID string) (libr
 	if err != nil {
 		return library.Change{}, err
 	}
-	return library.Preview(a.libraryEnv, strings.TrimSpace(agentID), asset.ID, asset.Content)
+	return library.PreviewByKind(a.libraryEnv, strings.TrimSpace(agentID), asset.ID, asset.Kind, asset.Name, asset.Content)
 }
 
 func (a *App) ApplyLibraryAsset(ctx context.Context, id string, agents []string, confirm bool) ([]library.Result, error) {
@@ -117,7 +117,7 @@ func (a *App) ApplyLibraryAsset(ctx context.Context, id string, agents []string,
 		return nil, errors.New("library_agents_required")
 	}
 	for _, agentID := range agents {
-		if _, err := library.Preview(a.libraryEnv, agentID, asset.ID, asset.Content); err != nil {
+		if _, err := library.PreviewByKind(a.libraryEnv, agentID, asset.ID, asset.Kind, asset.Name, asset.Content); err != nil {
 			return nil, err
 		}
 	}
@@ -131,7 +131,7 @@ func (a *App) ApplyLibraryAsset(ctx context.Context, id string, agents []string,
 	}
 	results := make([]library.Result, 0, len(agents))
 	for _, agentID := range agents {
-		result, err := library.Apply(a.libraryEnv, a.cfg.DataDir, agentID, asset.ID, asset.Content)
+		result, err := library.ApplyByKind(a.libraryEnv, a.cfg.DataDir, agentID, asset.ID, asset.Kind, asset.Name, asset.Content)
 		if err != nil {
 			return results, err
 		}
@@ -171,7 +171,7 @@ func (a *App) RollbackLibraryAsset(ctx context.Context, id string, agents []stri
 	results := make([]library.RollbackResult, 0, len(agents))
 	for _, agentID := range agents {
 		binding := previous[agentID]
-		result, err := library.Rollback(a.libraryEnv, a.cfg.DataDir, agentID, asset.ID, binding.ContentHash, force)
+			result, err := library.RollbackByKind(a.libraryEnv, a.cfg.DataDir, agentID, asset.ID, asset.Kind, asset.Name, binding.ContentHash, force)
 		if err != nil {
 			return results, err
 		}
@@ -195,7 +195,7 @@ func normalizeLibraryAsset(input LibraryAssetInput, current *catalog.LibraryAsse
 	if asset.Kind == "" {
 		asset.Kind = library.KindInstruction
 	}
-	if asset.Kind != library.KindInstruction {
+	if !library.IsSupportedKind(asset.Kind) {
 		return catalog.LibraryAsset{}, errors.New("library_kind_unsupported")
 	}
 	if value := strings.TrimSpace(input.Name); value != "" {
@@ -217,7 +217,7 @@ func normalizeLibraryAsset(input LibraryAssetInput, current *catalog.LibraryAsse
 	if input.Content != "" || current == nil {
 		asset.Content = input.Content
 	}
-	if err := library.ValidateInstructionContent(asset.Content); err != nil {
+	if err := library.ValidateAssetContent(asset.Kind, asset.Name, asset.Content); err != nil {
 		return catalog.LibraryAsset{}, errors.New("library_content_invalid")
 	}
 	if input.Enabled != nil {

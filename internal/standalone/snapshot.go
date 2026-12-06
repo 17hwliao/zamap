@@ -68,7 +68,10 @@ type Manager struct {
 
 	usageMu         sync.Mutex
 	usage           map[string]*keyUsageWindow
+	routeUsage      map[string]int64
 	dailyTokenLimit int
+
+	planner *router.Planner
 
 	cooldownMu sync.RWMutex
 	cooldowns  map[string]time.Time
@@ -88,6 +91,8 @@ func NewManager(store *catalog.Store, keyring *secrets.Keyring) *Manager {
 		store:           store,
 		keyring:         keyring,
 		usage:           map[string]*keyUsageWindow{},
+		routeUsage:      map[string]int64{},
+		planner:         router.NewPlanner(10 * time.Minute),
 		cooldowns:       map[string]time.Time{},
 		quotaEpochs:     map[string]uint64{},
 		quotaCache:      map[string]cachedProviderQuota{},
@@ -536,7 +541,7 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 	if !modelAllowed(key, model) {
 		return nil, false
 	}
-	models := snapshot.routeModels(model)
+	models := snapshot.routeModelsPlanned(r.manager, model, router.SessionID(ctx))
 	if len(models) == 0 {
 		return nil, false
 	}
@@ -633,6 +638,128 @@ func (s *Snapshot) routeModels(model string) []ModelView {
 		}
 	}
 	return out
+}
+
+// routeModelsPlanned expands nested routing groups, applies the group's
+// Magpie-compatible strategy and session affinity, and returns candidates in
+// the order the fallback router should try them.
+func (s *Snapshot) routeModelsPlanned(m *Manager, model, sessionID string) []ModelView {
+	if view, ok := s.Models[model]; ok {
+		return []ModelView{view}
+	}
+	groupName := model
+	group, ok := s.Groups[groupName]
+	if !ok && strings.HasPrefix(model, "group/") {
+		groupName = strings.TrimPrefix(model, "group/")
+		group, ok = s.Groups[groupName]
+	}
+	if !ok {
+		return nil
+	}
+	byID := make(map[string]ModelView, len(s.Models))
+	for _, view := range s.Models {
+		byID[view.Catalog.ID] = view
+		byID[view.Catalog.PublicID] = view
+	}
+	groups := make(map[string][]string, len(s.Groups))
+	meta := make(map[string]catalog.RoutingMember)
+	for name, item := range s.Groups {
+		members := append([]catalog.RoutingMember(nil), item.Members...)
+		sort.SliceStable(members, func(i, j int) bool {
+			if members[i].Priority != members[j].Priority {
+				return members[i].Priority < members[j].Priority
+			}
+			return members[i].Weight > members[j].Weight
+		})
+		for _, member := range members {
+			if !member.Enabled {
+				continue
+			}
+			target := strings.TrimPrefix(member.ModelID, "group/")
+			groups[name] = append(groups[name], target)
+			if _, isModel := byID[target]; isModel {
+				if _, exists := meta[target]; !exists || name == groupName {
+					meta[target] = member
+				}
+			}
+		}
+	}
+	leaves, err := router.ExpandNestedGroups(groupName, groups)
+	if err != nil {
+		return nil
+	}
+	candidates := make([]router.Candidate, 0, len(leaves))
+	views := make(map[string]ModelView, len(leaves))
+	for _, leaf := range leaves {
+		view, exists := byID[leaf]
+		if !exists || view.Provider.Adapter == nil {
+			continue
+		}
+		member := meta[leaf]
+		if member.Weight <= 0 {
+			member.Weight = 1
+		}
+		candidates = append(candidates, router.Candidate{
+			ID:          view.Catalog.ID,
+			Priority:    member.Priority,
+			Weight:      member.Weight,
+			UsageCount:  m.routeUsageCount(view.Provider.Catalog.ID, view.Catalog.PublicID),
+			CoolingDown: m.cooldownActive(view.Provider.Catalog.ID, view.Catalog.PublicID),
+		})
+		views[view.Catalog.ID] = view
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	strategy := group.Strategy
+	if strings.TrimSpace(strategy) == "" {
+		strategy = router.ModeOrder
+	}
+	affinity := group.AffinityMode
+	if strings.TrimSpace(affinity) == "" {
+		affinity = router.AffinityAuto
+	}
+	now := time.Now().UTC()
+	ordered := m.planner.Order(strategy, affinity, sessionID, candidates, now)
+	if sessionID != "" && affinity != router.AffinityOff && len(ordered) > 0 && !ordered[0].CoolingDown {
+		m.planner.RecordAffinity(sessionID, ordered[0].ID, now)
+	}
+	out := make([]ModelView, 0, len(ordered))
+	for _, candidate := range ordered {
+		if candidate.CoolingDown {
+			continue
+		}
+		if view, exists := views[candidate.ID]; exists {
+			out = append(out, view)
+		}
+	}
+	return out
+}
+
+func (m *Manager) routeUsageCount(providerID, model string) int64 {
+	m.usageMu.Lock()
+	defer m.usageMu.Unlock()
+	return m.routeUsage[providerID+"\x00"+model]
+}
+
+func (m *Manager) incrementRouteUsage(providerID, model string) {
+	m.usageMu.Lock()
+	m.routeUsage[providerID+"\x00"+model]++
+	m.usageMu.Unlock()
+}
+
+func (m *Manager) AffinityEnabled() bool {
+	snapshot := m.Snapshot()
+	if snapshot == nil {
+		return false
+	}
+	for _, group := range snapshot.Groups {
+		mode := strings.ToLower(strings.TrimSpace(group.AffinityMode))
+		if mode != "" && mode != router.AffinityOff {
+			return true
+		}
+	}
+	return false
 }
 
 func modelAllowed(key catalog.ClientKey, model string) bool {

@@ -90,6 +90,8 @@ type RoutingMember struct {
 type RoutingGroup struct {
 	Name        string          `json:"name"`
 	Description string          `json:"description"`
+	Strategy    string          `json:"strategy"`
+	AffinityMode string         `json:"affinity_mode"`
 	Enabled     bool            `json:"enabled"`
 	Members     []RoutingMember `json:"members"`
 }
@@ -120,12 +122,19 @@ type Cooldown struct {
 	Reason     string
 }
 
+type KeyPrivacyOverride struct {
+	Enabled *bool  `json:"enabled,omitempty"`
+	Action  string `json:"action,omitempty"`
+}
+
 type PrivacySettings struct {
-	Enabled     bool      `json:"enabled"`
-	Action      string    `json:"action"`
-	Categories  []string  `json:"categories"`
-	CustomWords []string  `json:"custom_words"`
-	UpdatedAt   time.Time `json:"updated_at,omitempty"`
+	Enabled     bool                          `json:"enabled"`
+	Action      string                        `json:"action"`
+	Categories  []string                      `json:"categories"`
+	CustomWords []string                      `json:"custom_words"`
+	NeverMask   []string                      `json:"never_mask,omitempty"`
+	KeyProfiles map[string]KeyPrivacyOverride `json:"key_profiles,omitempty"`
+	UpdatedAt   time.Time                     `json:"updated_at,omitempty"`
 }
 
 type PrivacyEvent struct {

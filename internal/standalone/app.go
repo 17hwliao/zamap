@@ -30,6 +30,7 @@ type Config struct {
 	DataDir             string
 	DataAddr            string
 	AdminAddr           string
+	AllowLANListen      bool
 	RequireAdminToken   bool
 	RotateLocalKey      bool
 	ResetAdminToken     bool
@@ -97,7 +98,10 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 	if cfg.MaxConcurrent < 0 || cfg.IPRequestsPerMinute < 0 || cfg.MaxBodyBytes < 0 || cfg.DailyTokenLimit < 0 {
 		return nil, errors.New("standalone_limit_invalid")
 	}
-	if err := validateLoopbackAddress(cfg.DataAddr); err != nil {
+	if _, err := agentconfig.LoadPluginAgents(filepath.Join(cfg.DataDir, "agent-plugins")); err != nil {
+		return nil, fmt.Errorf("agent_plugins_load_failed: %w", err)
+	}
+	if err := validateDataListenAddress(cfg.DataAddr, cfg.AllowLANListen); err != nil {
 		return nil, err
 	}
 	if err := validateLoopbackAddress(cfg.AdminAddr); err != nil {
@@ -191,6 +195,30 @@ func validateLoopbackAddress(address string) error {
 	}
 	if host != "127.0.0.1" && host != "::1" && host != "localhost" {
 		return errors.New("standalone_address_must_be_loopback")
+	}
+	return nil
+}
+
+// validateDataListenAddress keeps the data plane on loopback unless the
+// operator explicitly opts into LAN access. The admin plane never uses this
+// path; it always requires a loopback address.
+func validateDataListenAddress(address string, allowLAN bool) error {
+	if !allowLAN {
+		return validateLoopbackAddress(address)
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil || port == "" {
+		return errors.New("standalone_address_invalid")
+	}
+	if host == "0.0.0.0" {
+		return nil
+	}
+	if err := validateLoopbackAddress(address); err == nil {
+		return nil
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || ip.To4() == nil || !ip.IsPrivate() {
+		return errors.New("standalone_lan_address_must_be_private_ipv4")
 	}
 	return nil
 }

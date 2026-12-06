@@ -133,8 +133,9 @@ type adapter struct {
 // listed so the UI can offer to create a configuration.
 func List(env Env) []State {
 	env = env.withDefaults()
-	out := make([]State, 0, len(adapters))
-	for _, ad := range adapters {
+	all := allAdapters()
+	out := make([]State, 0, len(all))
+	for _, ad := range all {
 		state := State{
 			ID: ad.id, Name: ad.name, Protocol: ad.protocol, Support: ad.support,
 			Notes: append([]string(nil), ad.notes...),
@@ -402,7 +403,7 @@ func Rollback(env Env, dataDir, id, backupID string) (ApplyResult, error) {
 }
 
 func findAdapter(id string) (*adapter, error) {
-	for _, ad := range adapters {
+	for _, ad := range allAdapters() {
 		if ad.id == id {
 			return ad, nil
 		}

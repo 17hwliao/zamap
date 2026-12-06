@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"agentmesh/internal/catalog"
+	"agentmesh/internal/router"
 )
 
 type RoutingMemberInput struct {
@@ -21,6 +22,8 @@ type RoutingMemberInput struct {
 type RoutingGroupInput struct {
 	Name        string               `json:"name"`
 	Description string               `json:"description"`
+	Strategy    string               `json:"strategy"`
+	AffinityMode string              `json:"affinity_mode"`
 	Enabled     *bool                `json:"enabled,omitempty"`
 	Members     []RoutingMemberInput `json:"members"`
 }
@@ -37,22 +40,41 @@ func (m *Manager) UpsertRoutingGroup(ctx context.Context, input RoutingGroupInpu
 		return catalog.RoutingGroup{}, err
 	}
 	knownModels := map[string]bool{}
+	knownGroups := map[string]bool{}
 	for _, model := range data.Models {
 		knownModels[model.ID] = true
 		if model.PublicID == name {
 			return catalog.RoutingGroup{}, errors.New("routing_group_name_conflicts_with_model")
 		}
 	}
+	for _, group := range data.RoutingGroups {
+		knownGroups[group.Name] = true
+	}
 	if len(input.Members) == 0 {
 		return catalog.RoutingGroup{}, errors.New("routing_group_members_required")
+	}
+	strategy, err := normalizeRoutingStrategy(input.Strategy)
+	if err != nil {
+		return catalog.RoutingGroup{}, err
+	}
+	affinity, err := normalizeAffinityMode(input.AffinityMode)
+	if err != nil {
+		return catalog.RoutingGroup{}, err
 	}
 	seen := map[string]bool{}
 	members := make([]catalog.RoutingMember, 0, len(input.Members))
 	for _, member := range input.Members {
-		if !knownModels[member.ModelID] || seen[member.ModelID] {
+		target := strings.TrimSpace(member.ModelID)
+		if strings.HasPrefix(target, "group/") {
+			target = strings.TrimPrefix(target, "group/")
+		}
+		if !knownModels[target] && !knownGroups[target] {
 			return catalog.RoutingGroup{}, errors.New("routing_group_member_invalid")
 		}
-		seen[member.ModelID] = true
+		if seen[target] {
+			return catalog.RoutingGroup{}, errors.New("routing_group_member_invalid")
+		}
+		seen[target] = true
 		enabled := true
 		if member.Enabled != nil {
 			enabled = *member.Enabled
@@ -62,17 +84,34 @@ func (m *Manager) UpsertRoutingGroup(ctx context.Context, input RoutingGroupInpu
 			weight = 1
 		}
 		members = append(members, catalog.RoutingMember{
-			Group: name, ModelID: member.ModelID, Priority: member.Priority, Weight: weight, Enabled: enabled,
+			Group: name, ModelID: target, Priority: member.Priority, Weight: weight, Enabled: enabled,
 		})
+	}
+	groups := make(map[string][]string, len(data.RoutingGroups)+1)
+	for _, group := range data.RoutingGroups {
+		for _, member := range group.Members {
+			groups[group.Name] = append(groups[group.Name], member.ModelID)
+		}
+	}
+	groups[name] = groups[name][:0]
+	for _, member := range members {
+		groups[name] = append(groups[name], member.ModelID)
+	}
+	if _, err := router.ExpandNestedGroups(name, groups); err != nil {
+		if errors.Is(err, router.ErrGroupCycle) {
+			return catalog.RoutingGroup{}, errors.New("routing_group_cycle")
+		}
+		return catalog.RoutingGroup{}, errors.New("routing_group_member_invalid")
 	}
 	enabled := true
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
 	err = m.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO routing_groups(name,description,enabled)
-			VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET description=excluded.description,enabled=excluded.enabled`,
-			name, input.Description, boolIntForSQL(enabled)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO routing_groups(name,description,strategy,affinity_mode,enabled)
+			VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET description=excluded.description,
+			strategy=excluded.strategy,affinity_mode=excluded.affinity_mode,enabled=excluded.enabled`,
+			name, input.Description, strategy, affinity, boolIntForSQL(enabled)); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM routing_members WHERE group_name=?`, name); err != nil {
@@ -90,7 +129,36 @@ func (m *Manager) UpsertRoutingGroup(ctx context.Context, input RoutingGroupInpu
 	if err != nil {
 		return catalog.RoutingGroup{}, err
 	}
-	return catalog.RoutingGroup{Name: name, Description: input.Description, Enabled: enabled, Members: members}, nil
+	return catalog.RoutingGroup{
+		Name: name, Description: input.Description, Strategy: strategy,
+		AffinityMode: affinity, Enabled: enabled, Members: members,
+	}, nil
+}
+
+func normalizeRoutingStrategy(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return router.ModeOrder, nil
+	}
+	switch value {
+	case router.ModeOrder, router.ModeRotate, router.ModeUsage, router.ModeWeight, router.ModeSmart, router.ModePace:
+		return value, nil
+	default:
+		return "", errors.New("routing_group_strategy_invalid")
+	}
+}
+
+func normalizeAffinityMode(value string) (string, error) {
+	value = strings.ToLower(strings.TrimSpace(value))
+	if value == "" {
+		return router.AffinityAuto, nil
+	}
+	switch value {
+	case router.AffinityAuto, router.AffinitySession, router.AffinityTurn, router.AffinityOff, router.AffinityStrict:
+		return value, nil
+	default:
+		return "", errors.New("routing_group_affinity_invalid")
+	}
 }
 
 func (m *Manager) DeleteRoutingGroup(ctx context.Context, name string) error {

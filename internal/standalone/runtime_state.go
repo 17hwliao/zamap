@@ -63,6 +63,7 @@ func (m *Manager) RecordUsage(ctx context.Context, keyID, providerID, model stri
 	window.dayReq++
 	window.dayTokens += inputTokens + outputTokens
 	m.usageMu.Unlock()
+	m.incrementRouteUsage(providerID, model)
 	if _, err := m.store.DB.ExecContext(ctx, `INSERT INTO usage_events
 		(key_id,provider_id,model,input_tokens,output_tokens,result,created_at)
 		VALUES(?,?,?,?,?,?,?)`, keyID, providerID, model, inputTokens, outputTokens, result, now.Format(time.RFC3339Nano)); err != nil {

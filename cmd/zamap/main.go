@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"agentmesh/internal/agentconfig"
+	"agentmesh/internal/presets"
 	"agentmesh/internal/standalone"
 )
 
@@ -42,6 +43,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runUseProfile(args[1:], stdout, stderr)
 	case "profiles":
 		return runProfiles(args[1:], stdout, stderr)
+	case "presets":
+		return runPresets(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return 0
@@ -64,6 +67,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  zamap save <name>                           Save all connected agents as a named profile")
 	fmt.Fprintln(w, "  zamap use <name>                            Switch all agents to a saved profile")
 	fmt.Fprintln(w, "  zamap profiles [list|delete]                Manage saved profiles")
+	fmt.Fprintln(w, "  zamap presets                               List all 44+ built-in provider presets")
 	fmt.Fprintln(w, "  zamap version                               Show version information")
 	fmt.Fprintln(w, "  zamap help                 Show this help message")
 }
@@ -85,11 +89,15 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	dataDir := fs.String("data-dir", defaultDataDir(), "standalone data directory")
 	dataAddr := fs.String("addr", "127.0.0.1:18080", "gateway data-plane listen address (loopback)")
 	adminAddr := fs.String("admin-addr", "127.0.0.1:18081", "admin workbench listen address (loopback)")
+	allowLAN := fs.Bool("allow-lan", false, "allow the data plane to bind an RFC1918 address or 0.0.0.0 (admin stays loopback)")
 	requireAdminToken := fs.Bool("require-admin-token", false, "require explicit admin token instead of automatic local session")
 	rotateLocalKey := fs.Bool("rotate-local-key", false, "rotate the local API key and exit")
 	resetAdminToken := fs.Bool("reset-admin-token", false, "reset the admin token and exit")
 	backupDir := fs.String("backup-dir", "", "back up the data directory and exit")
 	restoreDir := fs.String("restore-dir", "", "restore data from a backup directory before start")
+	backupFile := fs.String("backup-file", "", "write an encrypted .zmb archive and exit")
+	restoreFile := fs.String("restore-file", "", "restore from an encrypted .zmb archive before start")
+	backupPassphraseEnv := fs.String("backup-passphrase-env", "", "environment variable holding the .zmb passphrase")
 	maxConcurrent := fs.Int("max-concurrent", 0, "maximum concurrent data requests (0 = unlimited)")
 	ipRPM := fs.Int("ip-rpm", 0, "maximum data requests per client IP per minute (0 = unlimited)")
 	maxBodyBytes := fs.Int64("max-body-bytes", 0, "maximum data request body size in bytes (0 = unlimited)")
@@ -100,12 +108,61 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
+	passphrase := ""
+	if *backupPassphraseEnv != "" {
+		if !validEnvName(*backupPassphraseEnv) {
+			fmt.Fprintf(stderr, "zamap error: backup-passphrase-env must be a valid environment variable name\n")
+			return 2
+		}
+		passphrase = os.Getenv(*backupPassphraseEnv)
+	}
+	if strings.TrimSpace(passphrase) == "" {
+		if _, isSet := os.LookupEnv("ZAMAP_BACKUP_PASSPHRASE"); isSet {
+			passphrase = os.Getenv("ZAMAP_BACKUP_PASSPHRASE")
+		}
+	}
+	if *restoreFile != "" {
+		if strings.TrimSpace(passphrase) == "" {
+			fmt.Fprintf(stderr, "zamap error: restore-file requires --backup-passphrase-env or ZAMAP_BACKUP_PASSPHRASE\n")
+			return 2
+		}
+		if err := standalone.RestoreEncrypted(*restoreFile, *dataDir, passphrase); err != nil {
+			fmt.Fprintf(stderr, "zamap error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Restored encrypted backup %s -> %s\n", *restoreFile, *dataDir)
+		return 0
+	}
+	if *backupFile != "" {
+		if strings.TrimSpace(passphrase) == "" {
+			fmt.Fprintf(stderr, "zamap error: backup-file requires --backup-passphrase-env or ZAMAP_BACKUP_PASSPHRASE\n")
+			return 2
+		}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	if *backupFile != "" {
+		app, err := standalone.New(ctx, standalone.Config{
+			DataDir: *dataDir, DataAddr: *dataAddr, AdminAddr: *adminAddr, AllowLANListen: *allowLAN,
+			Stdout: stdout, Stderr: stderr,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "zamap error: %v\n", err)
+			return 1
+		}
+		defer app.Close(context.Background())
+		if err := app.BackupEncrypted(ctx, *backupFile, passphrase); err != nil {
+			fmt.Fprintf(stderr, "zamap error: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Wrote encrypted backup %s\n", *backupFile)
+		return 0
+	}
 	err := standalone.Run(ctx, standalone.Config{
 		DataDir:             *dataDir,
 		DataAddr:            *dataAddr,
 		AdminAddr:           *adminAddr,
+		AllowLANListen:      *allowLAN,
 		RequireAdminToken:   *requireAdminToken,
 		RotateLocalKey:      *rotateLocalKey,
 		ResetAdminToken:     *resetAdminToken,
@@ -123,6 +180,22 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func validEnvName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for index, char := range name {
+		isLetter := (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') || char == '_'
+		if index == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && !(char >= '0' && char <= '9') {
+			return false
+		}
+	}
+	return true
 }
 
 func runAgents(args []string, stdout, stderr io.Writer) int {
@@ -347,4 +420,24 @@ func runProfiles(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "unknown profiles subcommand %q (expected: list, delete)\n", sub)
 		return 2
 	}
+}
+
+func runPresets(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("zamap presets", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	items := presets.List()
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(items)
+		return 0
+	}
+	for _, p := range items {
+		fmt.Fprintf(stdout, "%-18s %-12s %-18s %s\n", p.Slug, p.Category, p.Kind, p.BaseURL)
+	}
+	return 0
 }
