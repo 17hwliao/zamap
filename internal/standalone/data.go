@@ -88,9 +88,14 @@ func (a *App) authenticate(next http.Handler) http.Handler {
 		credential := ""
 		if parts := strings.Fields(strings.TrimSpace(r.Header.Get("Authorization"))); len(parts) == 2 && parts[0] == "Bearer" {
 			credential = parts[1]
-		} else {
+		} else if key := strings.TrimSpace(r.Header.Get("x-api-key")); key != "" {
 			// Anthropic clients send ANTHROPIC_API_KEY through x-api-key.
-			credential = strings.TrimSpace(r.Header.Get("x-api-key"))
+			credential = key
+		} else if key := strings.TrimSpace(r.Header.Get("x-goog-api-key")); key != "" {
+			// Gemini clients send GEMINI_API_KEY through x-goog-api-key or ?key=.
+			credential = key
+		} else {
+			credential = strings.TrimSpace(r.URL.Query().Get("key"))
 		}
 		if len(credential) < 8 {
 			writeError(w, http.StatusUnauthorized, "auth_failed")

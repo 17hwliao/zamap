@@ -15,6 +15,7 @@ import (
 	"agentmesh/internal/privacy"
 	"agentmesh/internal/provider"
 	"agentmesh/internal/provider/ark"
+	"agentmesh/internal/provider/gemini"
 	"agentmesh/internal/provider/workbuddy"
 	"agentmesh/internal/providerconfig"
 	"agentmesh/internal/router"
@@ -282,6 +283,22 @@ func BuildSnapshotWithRuntime(data catalog.SnapshotData, keyring *secrets.Keyrin
 			if len(models) > 0 {
 				p.Adapter = routedAdapter{Provider: wbAdapter, name: p.Catalog.Slug, publicToPrivate: publicToPrivate}
 			}
+			continue
+		}
+		if p.Catalog.Kind == catalog.ProviderGemini {
+			gemAdapter, err := gemini.New(gemini.Config{
+				BaseURL:      p.Catalog.BaseURL,
+				APIKey:       apiKey,
+				Name:         "gemini",
+				Models:       aliases,
+				NoAuth:       p.Catalog.AuthType == catalog.AuthNone,
+				VisionModels: vision,
+				ToolModels:   tools,
+			}, providerHTTPClient(p.Catalog, 60*time.Second))
+			if err != nil {
+				return nil, fmt.Errorf("invalid provider %s: %w", p.Catalog.Slug, err)
+			}
+			p.Adapter = routedAdapter{Provider: gemAdapter, name: p.Catalog.Slug, publicToPrivate: publicToPrivate}
 			continue
 		}
 		adapter, err := ark.New(ark.Config{

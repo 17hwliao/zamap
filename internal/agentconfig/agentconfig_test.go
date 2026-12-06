@@ -71,7 +71,7 @@ base_url = "https://example.invalid/v1"
 	if got := byID["gemini-cli"].Current.Model; got != "gemini-old" {
 		t.Fatalf("gemini model = %q", got)
 	}
-	if byID["gemini-cli"].Support != "read_only" {
+	if byID["gemini-cli"].Support != "full" {
 		t.Fatalf("gemini support = %q", byID["gemini-cli"].Support)
 	}
 }
@@ -352,11 +352,19 @@ func TestCodexCreatesNewFileAndRollbackRemovesIt(t *testing.T) {
 	}
 }
 
-func TestGeminiIsReadOnly(t *testing.T) {
+func TestGeminiPreviewApplyRollback(t *testing.T) {
 	home := t.TempDir()
-	_, err := Apply(Env{Home: home}, t.TempDir(), "gemini-cli", Target{Model: "x/y", BaseURL: "http://127.0.0.1:18080"})
-	if !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("err = %v", err)
+	dataDir := t.TempDir()
+	env := Env{Home: home}
+	res, err := Apply(env, dataDir, "gemini-cli", Target{Model: "google/gemini-2.5-pro", BaseURL: "http://127.0.0.1:18080", APIKey: "agm_gem_key"})
+	if err != nil {
+		t.Fatalf("Apply gemini-cli failed: %v", err)
+	}
+	if !res.Verified {
+		t.Fatalf("expected gemini-cli apply verified")
+	}
+	if _, err := Rollback(env, dataDir, "gemini-cli", res.BackupID); err != nil {
+		t.Fatalf("Rollback gemini-cli failed: %v", err)
 	}
 }
 

@@ -1,7 +1,6 @@
 package agentconfig
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 )
@@ -32,13 +31,12 @@ var adapters = []*adapter{
 		verify: verifyCodex,
 	},
 	{
-		id: "gemini-cli", name: "Gemini CLI", protocol: "gemini", support: "read_only",
-		notes: []string{"网关尚未实现 Gemini 原生协议，本轮只读取现状，不写入"},
+		id: "gemini-cli", name: "Gemini CLI", protocol: "gemini", support: "full",
+		notes: []string{"写入 ~/.gemini/settings.json 的 model.name 与 env.GOOGLE_GEMINI_BASE_URL", "使用 Gemini 原生 /v1beta/models 端点"},
 		paths:  geminiPaths,
 		read:   readGemini,
-		edit: func([]byte, Target) ([]byte, []string, error) {
-			return nil, nil, fmt.Errorf("%w: gemini protocol is not implemented", ErrUnsupported)
-		},
+		edit:   editGemini,
+		verify: verifyGemini,
 	},
 }
 
@@ -271,6 +269,41 @@ func readGemini(raw []byte) (Current, error) {
 		current.Model = jsonGet(raw, "model")
 	}
 	return current, nil
+}
+
+func editGemini(raw []byte, target Target) ([]byte, []string, error) {
+	out, err := prepareJSON(raw)
+	if err != nil {
+		return nil, nil, err
+	}
+	updates := []struct {
+		path  string
+		value any
+	}{
+		{"model.name", target.Model},
+		{"env.GOOGLE_GEMINI_BASE_URL", target.BaseURL},
+		{"security.auth.selectedType", "gemini-api-key"},
+	}
+	var warnings []string
+	if key := strings.TrimSpace(target.APIKey); key != "" {
+		updates = append(updates, struct {
+			path  string
+			value any
+		}{"env.GEMINI_API_KEY", key})
+	} else {
+		warnings = append(warnings, "未提供 API Key，请在运行 Gemini CLI 前设置 GEMINI_API_KEY 环境变量。")
+	}
+	for _, u := range updates {
+		out, err = jsonSet(out, u.path, u.value)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	return prettyJSON(out), warnings, nil
+}
+
+func verifyGemini(current Current, target Target) bool {
+	return current.Model == target.Model && sameEndpoint(current.BaseURL, target.BaseURL)
 }
 
 func sameEndpoint(a, b string) bool {

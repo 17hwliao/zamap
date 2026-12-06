@@ -1,0 +1,350 @@
+// Command zamap runs the Zamap standalone AI-agent gateway, local workbench,
+// and CLI management utilities.
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+
+	"agentmesh/internal/agentconfig"
+	"agentmesh/internal/standalone"
+)
+
+var version = "0.1.0-dev"
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		return runServe(nil, stdout, stderr)
+	}
+	switch args[0] {
+	case "serve", "start":
+		return runServe(args[1:], stdout, stderr)
+	case "version", "-v", "--version":
+		fmt.Fprintf(stdout, "zamap %s\n", version)
+		return 0
+	case "agents":
+		return runAgents(args[1:], stdout, stderr)
+	case "save":
+		return runSaveProfile(args[1:], stdout, stderr)
+	case "use":
+		return runUseProfile(args[1:], stdout, stderr)
+	case "profiles":
+		return runProfiles(args[1:], stdout, stderr)
+	case "help", "-h", "--help":
+		printUsage(stdout)
+		return 0
+	default:
+		if strings.HasPrefix(args[0], "-") {
+			return runServe(args, stdout, stderr)
+		}
+		fmt.Fprintf(stderr, "unknown command %q\n\n", args[0])
+		printUsage(stderr)
+		return 2
+	}
+}
+
+func printUsage(w io.Writer) {
+	fmt.Fprintln(w, "Zamap — Standalone AI-Agent Gateway & Local Control Plane")
+	fmt.Fprintln(w)
+	fmt.Fprintln(w, "Usage:")
+	fmt.Fprintln(w, "  zamap [serve] [flags]                       Start the local gateway and admin workbench")
+	fmt.Fprintln(w, "  zamap agents [list|preview|connect|drift|disconnect|rollback]  Manage local AI-agent configs")
+	fmt.Fprintln(w, "  zamap save <name>                           Save all connected agents as a named profile")
+	fmt.Fprintln(w, "  zamap use <name>                            Switch all agents to a saved profile")
+	fmt.Fprintln(w, "  zamap profiles [list|delete]                Manage saved profiles")
+	fmt.Fprintln(w, "  zamap version                               Show version information")
+	fmt.Fprintln(w, "  zamap help                 Show this help message")
+}
+
+func defaultDataDir() string {
+	if env := strings.TrimSpace(os.Getenv("ZAMAP_DATA_DIR")); env != "" {
+		return env
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return filepath.Join(".", ".zamap")
+	}
+	return filepath.Join(home, ".zamap")
+}
+
+func runServe(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("zamap serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	dataDir := fs.String("data-dir", defaultDataDir(), "standalone data directory")
+	dataAddr := fs.String("addr", "127.0.0.1:18080", "gateway data-plane listen address (loopback)")
+	adminAddr := fs.String("admin-addr", "127.0.0.1:18081", "admin workbench listen address (loopback)")
+	requireAdminToken := fs.Bool("require-admin-token", false, "require explicit admin token instead of automatic local session")
+	rotateLocalKey := fs.Bool("rotate-local-key", false, "rotate the local API key and exit")
+	resetAdminToken := fs.Bool("reset-admin-token", false, "reset the admin token and exit")
+	backupDir := fs.String("backup-dir", "", "back up the data directory and exit")
+	restoreDir := fs.String("restore-dir", "", "restore data from a backup directory before start")
+	maxConcurrent := fs.Int("max-concurrent", 0, "maximum concurrent data requests (0 = unlimited)")
+	ipRPM := fs.Int("ip-rpm", 0, "maximum data requests per client IP per minute (0 = unlimited)")
+	maxBodyBytes := fs.Int64("max-body-bytes", 0, "maximum data request body size in bytes (0 = unlimited)")
+	dailyTokenLimit := fs.Int("daily-token-limit", 0, "global daily token ceiling (0 = unlimited)")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := standalone.Run(ctx, standalone.Config{
+		DataDir:             *dataDir,
+		DataAddr:            *dataAddr,
+		AdminAddr:           *adminAddr,
+		RequireAdminToken:   *requireAdminToken,
+		RotateLocalKey:      *rotateLocalKey,
+		ResetAdminToken:     *resetAdminToken,
+		BackupDir:           *backupDir,
+		RestoreDir:          *restoreDir,
+		MaxConcurrent:       *maxConcurrent,
+		IPRequestsPerMinute: *ipRPM,
+		MaxBodyBytes:        *maxBodyBytes,
+		DailyTokenLimit:     *dailyTokenLimit,
+		Stdout:              stdout,
+		Stderr:              stderr,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "zamap error: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func runAgents(args []string, stdout, stderr io.Writer) int {
+	sub := "list"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		rest = args[1:]
+	}
+	env := agentconfig.DefaultEnv()
+	switch sub {
+	case "list":
+		fs := flag.NewFlagSet("zamap agents list", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		states := agentconfig.List(env)
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(states)
+			return 0
+		}
+		for _, st := range states {
+			status := "not-found"
+			if st.Exists {
+				status = "detected"
+			}
+			model := st.Current.Model
+			if model == "" {
+				model = "-"
+			}
+			fmt.Fprintf(stdout, "%-16s %-18s %-10s %-10s model=%s\n", st.ID, st.Protocol, st.Support, status, model)
+		}
+		return 0
+	case "preview", "apply", "connect":
+		fs := flag.NewFlagSet("zamap agents "+sub, flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		agentID := fs.String("agent", "", "agent ID (e.g. claude-code, codex, opencode, gemini-cli, goose)")
+		model := fs.String("model", "", "public model ID (e.g. provider/model)")
+		baseURL := fs.String("base-url", "http://127.0.0.1:18080", "gateway base URL")
+		apiKey := fs.String("api-key", "", "gateway API key")
+		effort := fs.String("effort", "", "reasoning effort (low|medium|high)")
+		backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory for apply/connect")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*agentID) == "" || strings.TrimSpace(*model) == "" {
+			fmt.Fprintln(stderr, "usage: zamap agents "+sub+" --agent <id> --model <model> [--base-url http://127.0.0.1:18080] [--api-key <key>]")
+			return 2
+		}
+		target := agentconfig.Target{
+			Model:           *model,
+			BaseURL:         *baseURL,
+			APIKey:          *apiKey,
+			ReasoningEffort: *effort,
+		}
+		if sub == "preview" {
+			change, err := agentconfig.Preview(env, *agentID, target)
+			if err != nil {
+				fmt.Fprintf(stderr, "preview failed: %v\n", err)
+				return 1
+			}
+			fmt.Fprintf(stdout, "Agent: %s\nPath:  %s\nChanged: %v\n", change.AgentID, change.Path, change.Changed)
+			if change.Diff != "" {
+				fmt.Fprintln(stdout, change.Diff)
+			}
+			for _, w := range change.Warnings {
+				fmt.Fprintf(stdout, "Warning: %s\n", w)
+			}
+			return 0
+		}
+		res, err := agentconfig.Connect(env, *backupDir, *agentID, target)
+		if err != nil {
+			fmt.Fprintf(stderr, "%s failed: %v\n", sub, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Connected %s -> %s (backup=%s, verified=%v)\n", res.AgentID, res.Path, res.BackupID, res.Verified)
+		return 0
+	case "drift":
+		fs := flag.NewFlagSet("zamap agents drift", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		agentID := fs.String("agent", "", "agent ID")
+		backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*agentID) == "" {
+			fmt.Fprintln(stderr, "usage: zamap agents drift --agent <id>")
+			return 2
+		}
+		st, err := agentconfig.Drift(env, *backupDir, *agentID)
+		if err != nil {
+			fmt.Fprintf(stderr, "drift failed: %v\n", err)
+			return 1
+		}
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(st)
+		return 0
+	case "disconnect":
+		fs := flag.NewFlagSet("zamap agents disconnect", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		agentID := fs.String("agent", "", "agent ID")
+		backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*agentID) == "" {
+			fmt.Fprintln(stderr, "usage: zamap agents disconnect --agent <id>")
+			return 2
+		}
+		res, err := agentconfig.Disconnect(env, *backupDir, *agentID)
+		if err != nil {
+			fmt.Fprintf(stderr, "disconnect failed: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Disconnected %s -> restored %s (backup=%s)\n", res.AgentID, res.Path, res.BackupID)
+		return 0
+	case "rollback":
+		fs := flag.NewFlagSet("zamap agents rollback", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		agentID := fs.String("agent", "", "agent ID")
+		backupID := fs.String("backup-id", "", "backup ID to restore")
+		backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
+		if err := fs.Parse(rest); err != nil {
+			return 2
+		}
+		if strings.TrimSpace(*agentID) == "" || strings.TrimSpace(*backupID) == "" {
+			fmt.Fprintln(stderr, "usage: zamap agents rollback --agent <id> --backup-id <id>")
+			return 2
+		}
+		res, err := agentconfig.Rollback(env, *backupDir, *agentID, *backupID)
+		if err != nil {
+			fmt.Fprintf(stderr, "rollback failed: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Rolled back %s -> %s (backup=%s)\n", res.AgentID, res.Path, res.BackupID)
+		return 0
+	default:
+		fmt.Fprintf(stderr, "unknown agents subcommand %q (expected: list, preview, connect, drift, disconnect, rollback)\n", sub)
+		return 2
+	}
+}
+
+func runSaveProfile(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("zamap save", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	desc := fs.String("desc", "", "profile description")
+	backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() < 1 {
+		fmt.Fprintln(stderr, "usage: zamap save <name> [--desc ...]")
+		return 2
+	}
+	p, err := agentconfig.SaveProfile(*backupDir, agentconfig.Profile{Name: fs.Arg(0), Description: *desc})
+	if err != nil {
+		fmt.Fprintf(stderr, "save profile failed: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Saved profile %q (%d agents)\n", p.Name, len(p.Agents))
+	return 0
+}
+
+func runUseProfile(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("zamap use", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	baseURL := fs.String("base-url", "http://127.0.0.1:18080", "default gateway base URL")
+	apiKey := fs.String("api-key", "", "gateway API key")
+	backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() < 1 {
+		fmt.Fprintln(stderr, "usage: zamap use <name> [--base-url ...] [--api-key ...]")
+		return 2
+	}
+	results, err := agentconfig.ApplyProfile(agentconfig.DefaultEnv(), *backupDir, fs.Arg(0), *baseURL, *apiKey)
+	if err != nil {
+		fmt.Fprintf(stderr, "use profile failed: %v\n", err)
+		return 1
+	}
+	fmt.Fprintf(stdout, "Applied profile %q to %d agents\n", fs.Arg(0), len(results))
+	return 0
+}
+
+func runProfiles(args []string, stdout, stderr io.Writer) int {
+	sub := "list"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		rest = args[1:]
+	}
+	backupDir := filepath.Join(defaultDataDir(), "agent-backups")
+	switch sub {
+	case "list":
+		profiles, err := agentconfig.ListProfiles(backupDir)
+		if err != nil {
+			fmt.Fprintf(stderr, "list profiles failed: %v\n", err)
+			return 1
+		}
+		for _, p := range profiles {
+			fmt.Fprintf(stdout, "%-20s agents=%-3d updated=%s\n", p.Name, len(p.Agents), p.UpdatedAt.Format("2006-01-02 15:04"))
+		}
+		return 0
+	case "delete":
+		if len(rest) < 1 {
+			fmt.Fprintln(stderr, "usage: zamap profiles delete <name>")
+			return 2
+		}
+		if err := agentconfig.DeleteProfile(backupDir, rest[0]); err != nil {
+			fmt.Fprintf(stderr, "delete profile failed: %v\n", err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "Deleted profile %q\n", rest[0])
+		return 0
+	default:
+		fmt.Fprintf(stderr, "unknown profiles subcommand %q (expected: list, delete)\n", sub)
+		return 2
+	}
+}

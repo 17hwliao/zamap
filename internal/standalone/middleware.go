@@ -142,6 +142,18 @@ func (a *App) middlewareGuard(next http.Handler) http.Handler {
 			return
 		}
 		changed := false
+		if strings.HasPrefix(r.URL.Path, "/v1beta/models/") {
+			rawPath := r.URL.EscapedPath()
+			if rawPath == "" {
+				rawPath = r.URL.Path
+			}
+			if modelName, action, ok := parseGeminiModelAction(rawPath); ok {
+				if target, mapped := settings.ModelMappings[modelName]; mapped && target != modelName {
+					r.URL.Path = "/v1beta/models/" + target + ":" + action
+					r.URL.RawPath = ""
+				}
+			}
+		}
 		if model, ok := document["model"]; ok {
 			var modelName string
 			if json.Unmarshal(model, &modelName) == nil && modelName != "" {
@@ -182,6 +194,9 @@ func (a *App) middlewareGuard(next http.Handler) http.Handler {
 func injectMiddlewarePrompt(path string, document map[string]json.RawMessage, prompt string, changed bool) (bool, error) {
 	if path == "/v1/messages" {
 		return injectAnthropicMiddlewarePrompt(document, prompt, changed)
+	}
+	if strings.HasPrefix(path, "/v1beta/models/") {
+		return injectGeminiMiddlewarePrompt(document, prompt, changed)
 	}
 	if raw, ok := document["messages"]; ok {
 		var messages []map[string]json.RawMessage
@@ -278,6 +293,45 @@ func injectAnthropicMiddlewarePrompt(document map[string]json.RawMessage, prompt
 		return changed, err
 	}
 	document["system"] = encoded
+	return true, nil
+}
+
+func injectGeminiMiddlewarePrompt(document map[string]json.RawMessage, prompt string, changed bool) (bool, error) {
+	partBytes, err := json.Marshal(map[string]string{"text": prompt})
+	if err != nil {
+		return changed, err
+	}
+	if raw, exists := document["systemInstruction"]; exists && len(bytes.TrimSpace(raw)) > 0 {
+		var sys map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &sys); err != nil {
+			return changed, err
+		}
+		var parts []json.RawMessage
+		if rawParts, ok := sys["parts"]; ok && len(bytes.TrimSpace(rawParts)) > 0 {
+			if err := json.Unmarshal(rawParts, &parts); err != nil {
+				return changed, err
+			}
+		}
+		parts = append([]json.RawMessage{partBytes}, parts...)
+		encodedParts, err := json.Marshal(parts)
+		if err != nil {
+			return changed, err
+		}
+		sys["parts"] = encodedParts
+		encodedSys, err := json.Marshal(sys)
+		if err != nil {
+			return changed, err
+		}
+		document["systemInstruction"] = encodedSys
+		return true, nil
+	}
+	encodedSys, err := json.Marshal(map[string]any{
+		"parts": []map[string]string{{"text": prompt}},
+	})
+	if err != nil {
+		return changed, err
+	}
+	document["systemInstruction"] = encodedSys
 	return true, nil
 }
 

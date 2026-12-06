@@ -636,7 +636,7 @@ func validateProvider(p catalog.Provider, apiKey string, hasCredential bool) err
 	}
 	if p.Kind != catalog.ProviderOpenAICompatible && p.Kind != catalog.ProviderAgentMesh &&
 		p.Kind != catalog.ProviderOllama && p.Kind != catalog.ProviderLMStudio &&
-		!workbuddy.IsWorkBuddyKind(p.Kind) {
+		p.Kind != catalog.ProviderGemini && !workbuddy.IsWorkBuddyKind(p.Kind) {
 		return errors.New("provider_kind_invalid")
 	}
 	if p.AuthType != catalog.AuthBearer && p.AuthType != catalog.AuthNone {
@@ -721,6 +721,9 @@ func listUpstreamModels(ctx context.Context, provider catalog.Provider, apiKey s
 			return nil, errors.New("local_models_empty")
 		}
 		return source.Models, nil
+	}
+	if provider.Kind == catalog.ProviderGemini {
+		return listGeminiUpstreamModels(ctx, provider, apiKey)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(provider.BaseURL, "/")+"/models", nil)
 	if err != nil {

@@ -12,6 +12,7 @@ const (
 	ProviderLMStudio         = "lmstudio"
 	ProviderWorkBuddy        = "workbuddy"
 	ProviderWorkBuddyAI      = "workbuddy-ai"
+	ProviderGemini           = "gemini"
 
 	AuthBearer = "bearer"
 	AuthNone   = "none"
