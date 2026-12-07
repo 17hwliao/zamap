@@ -905,6 +905,7 @@ func (a *Adapter) consumeAnthropicSSE(ctx context.Context, body io.ReadCloser, i
 	nextToolIdx := 0
 	inputTokens := 0
 	cachedTokens := 0
+	cacheWriteTokens := 0
 	outputTokens := 0
 	finishReason := "stop"
 
@@ -947,6 +948,7 @@ func (a *Adapter) consumeAnthropicSSE(ctx context.Context, body io.ReadCloser, i
 					cacheCreate := int(numberToInt64(u["cache_creation_input_tokens"]))
 					inputTokens = in + cacheRead + cacheCreate
 					cachedTokens = cacheRead
+					cacheWriteTokens = cacheCreate
 					outputTokens = int(numberToInt64(u["output_tokens"]))
 				}
 			}
@@ -1040,9 +1042,10 @@ func (a *Adapter) consumeAnthropicSSE(ctx context.Context, body io.ReadCloser, i
 				}
 			}
 			if err := emit(provider.Chunk{Usage: &provider.Usage{
-				InputTokens:       inputTokens,
-				OutputTokens:      outputTokens,
-				CachedInputTokens: cachedTokens,
+				InputTokens:           inputTokens,
+				OutputTokens:          outputTokens,
+				CachedInputTokens:     cachedTokens,
+				CacheWriteInputTokens: cacheWriteTokens,
 			}}); err != nil {
 				return err
 			}

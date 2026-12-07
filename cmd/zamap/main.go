@@ -45,6 +45,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runProfiles(args[1:], stdout, stderr)
 	case "presets":
 		return runPresets(args[1:], stdout, stderr)
+	case "search", "tool", "sync":
+		return runPlatform(args[0], args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return 0
@@ -69,6 +71,9 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  zamap profiles [list|delete]                Manage saved profiles")
 	fmt.Fprintln(w, "  zamap presets                               List all 44+ built-in provider presets")
 	fmt.Fprintln(w, "  zamap version                               Show version information")
+	fmt.Fprintln(w, "  zamap search [flags] <query>                 Search configured sources through MCP")
+	fmt.Fprintln(w, "  zamap tool [flags] <name> <json-args>         Call an authenticated MCP tool")
+	fmt.Fprintln(w, "  zamap sync push|pull [flags]                 Sync encrypted configuration (running gateway)")
 	fmt.Fprintln(w, "  zamap help                 Show this help message")
 }
 

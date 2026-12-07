@@ -70,6 +70,11 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("catalog migration: %w", err)
 		}
 	}
+	for _, column := range []string{"cache_read_tokens", "cache_write_tokens"} {
+		if err := s.ensureColumn(ctx, "usage_events", column, "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
 	if err := s.ensureColumn(ctx, "providers", "tls_insecure", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("catalog migration: %w", err)
 	}
@@ -388,6 +393,8 @@ func joinList(values []string) string {
 }
 
 var schemaStatements = []string{
+	`CREATE TABLE IF NOT EXISTS model_prices (model TEXT PRIMARY KEY,currency TEXT NOT NULL,input REAL NOT NULL,output REAL NOT NULL,cache_read REAL NOT NULL,cache_write REAL NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY,project TEXT NOT NULL,agent TEXT NOT NULL,content TEXT NOT NULL,tags TEXT NOT NULL,created_at TEXT NOT NULL,updated_at TEXT NOT NULL)`,
 	`CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL)`,
 	`INSERT INTO schema_version(version) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM schema_version)`,
 	`CREATE TABLE IF NOT EXISTS catalog_metadata (

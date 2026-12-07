@@ -23,6 +23,9 @@ import (
 	"agentmesh/internal/agentsessions"
 	"agentmesh/internal/catalog"
 	"agentmesh/internal/library"
+	"agentmesh/internal/memory"
+	"agentmesh/internal/pricing"
+	"agentmesh/internal/searchmcp"
 	"agentmesh/internal/secrets"
 )
 
@@ -68,6 +71,11 @@ type App struct {
 	limiter     *dataLimiter
 	dataLock    *os.File
 	closeOnce   sync.Once
+	memories    *memory.Store
+	prices      *pricing.Store
+	toolsMu     sync.Mutex
+	search      *searchmcp.Engine
+	platformMu  sync.Mutex
 }
 
 func Run(ctx context.Context, cfg Config) error {
@@ -184,6 +192,10 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		limiter:    newDataLimiter(),
 		dataLock:   dataLock,
 	}
+	if err := app.initPlatform(ctx); err != nil {
+		_ = app.Close(context.Background())
+		return nil, err
+	}
 	app.admin = newAdminService(app)
 	return app, nil
 }
@@ -294,6 +306,9 @@ func (a *App) Close(ctx context.Context) error {
 			}
 		}
 		if a.store != nil {
+			if exporter := a.manager.exporter.Load(); exporter != nil {
+				_ = exporter.Close(ctx)
+			}
 			if err := a.store.Close(); err != nil && first == nil {
 				first = err
 			}

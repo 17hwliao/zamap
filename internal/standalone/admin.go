@@ -75,6 +75,9 @@ func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case r.URL.Path == "/admin/memory" || r.URL.Path == "/admin/bills" || r.URL.Path == "/admin/prices" || r.URL.Path == "/admin/otlp" || r.URL.Path == "/admin/tools/config" || strings.HasPrefix(r.URL.Path, "/admin/sync/"):
+		s.handlePlatform(w, r)
+		return
 	case r.URL.Path == "/admin/session":
 		s.handleSession(w, r)
 		return

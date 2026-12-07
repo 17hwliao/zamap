@@ -130,6 +130,8 @@ func parseClaudeSession(file fileEntry) (Session, bool) {
 				session.InputTokens += usage.InputTokens
 				session.OutputTokens += usage.OutputTokens
 				session.CachedTokens += usage.CacheReadInputTokens + usage.CacheCreationInputTokens
+				session.CacheReadTokens += usage.CacheReadInputTokens
+				session.CacheWriteTokens += usage.CacheCreationInputTokens
 				session.TokensKnown = true
 			}
 		}

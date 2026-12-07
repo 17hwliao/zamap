@@ -56,6 +56,10 @@ func (m *Manager) Allow(_ context.Context, keyID, model string) bool {
 }
 
 func (m *Manager) RecordUsage(ctx context.Context, keyID, providerID, model string, inputTokens, outputTokens int, result string) {
+	m.recordUsageDetailed(ctx, keyID, providerID, model, inputTokens, outputTokens, 0, 0, result)
+}
+
+func (m *Manager) recordUsageDetailed(ctx context.Context, keyID, providerID, model string, inputTokens, outputTokens, cacheRead, cacheWrite int, result string) {
 	now := time.Now().UTC()
 	m.usageMu.Lock()
 	window := m.usageWindow(keyID, now)
@@ -65,8 +69,8 @@ func (m *Manager) RecordUsage(ctx context.Context, keyID, providerID, model stri
 	m.usageMu.Unlock()
 	m.incrementRouteUsage(providerID, model)
 	if _, err := m.store.DB.ExecContext(ctx, `INSERT INTO usage_events
-		(key_id,provider_id,model,input_tokens,output_tokens,result,created_at)
-		VALUES(?,?,?,?,?,?,?)`, keyID, providerID, model, inputTokens, outputTokens, result, now.Format(time.RFC3339Nano)); err != nil {
+		(key_id,provider_id,model,input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,result,created_at)
+		VALUES(?,?,?,?,?,?,?,?,?)`, keyID, providerID, model, inputTokens, outputTokens, cacheRead, cacheWrite, result, now.Format(time.RFC3339Nano)); err != nil {
 		// Runtime counters remain useful for local admission even if a local
 		// disk write fails; the error is deliberately not exposed to the client.
 		return

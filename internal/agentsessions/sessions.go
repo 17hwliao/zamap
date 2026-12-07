@@ -18,6 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"agentmesh/internal/pricing"
 	"agentmesh/internal/privacy"
 )
 
@@ -26,6 +27,9 @@ const (
 	SourceClaudeCode = "claude-code"
 	SourceGeminiCLI  = "gemini-cli"
 	SourceOpenCode   = "opencode"
+	SourceGoose      = "goose"
+	SourcePi         = "pi"
+	SourceCline      = "cline"
 )
 
 var ErrNotFound = errors.New("agentsessions_not_found")
@@ -65,23 +69,27 @@ type Options struct {
 }
 
 type Session struct {
-	ID             string     `json:"id"`
-	Source         string     `json:"source"`
-	SourceLabel    string     `json:"source_label"`
-	Title          string     `json:"title"`
-	Project        string     `json:"project,omitempty"`
-	Model          string     `json:"model,omitempty"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
-	Turns          int        `json:"turns"`
-	UserTurns      int        `json:"user_turns"`
-	AssistantTurns int        `json:"assistant_turns"`
-	InputTokens    int64      `json:"input_tokens"`
-	OutputTokens   int64      `json:"output_tokens"`
-	CachedTokens   int64      `json:"cached_tokens"`
-	TokensKnown    bool       `json:"tokens_known"`
-	ResumeCommand  string     `json:"resume_command,omitempty"`
-	ResumeHint     string     `json:"resume_hint,omitempty"`
+	ID               string     `json:"id"`
+	Source           string     `json:"source"`
+	SourceLabel      string     `json:"source_label"`
+	Title            string     `json:"title"`
+	Project          string     `json:"project,omitempty"`
+	Model            string     `json:"model,omitempty"`
+	StartedAt        *time.Time `json:"started_at,omitempty"`
+	UpdatedAt        *time.Time `json:"updated_at,omitempty"`
+	Turns            int        `json:"turns"`
+	UserTurns        int        `json:"user_turns"`
+	AssistantTurns   int        `json:"assistant_turns"`
+	InputTokens      int64      `json:"input_tokens"`
+	OutputTokens     int64      `json:"output_tokens"`
+	CachedTokens     int64      `json:"cached_tokens"`
+	TokensKnown      bool       `json:"tokens_known"`
+	CacheReadTokens  int64      `json:"cache_read_tokens"`
+	CacheWriteTokens int64      `json:"cache_write_tokens"`
+	EstimatedUSD     *float64   `json:"estimated_usd,omitempty"`
+	EstimatedCNY     *float64   `json:"estimated_cny,omitempty"`
+	ResumeCommand    string     `json:"resume_command,omitempty"`
+	ResumeHint       string     `json:"resume_hint,omitempty"`
 }
 
 type SourceStatus struct {
@@ -103,6 +111,7 @@ type Result struct {
 }
 
 type Scanner struct {
+	Estimate       func(context.Context, string, pricing.Usage, string) (float64, error)
 	Env            Env
 	Lstat          func(string) (os.FileInfo, error)
 	IsReparsePoint func(string, os.FileInfo) bool
@@ -214,6 +223,9 @@ func (s *Scanner) Scan(ctx context.Context, options Options) (Result, error) {
 		collected = []Session{}
 	}
 	result.Sessions = collected
+	for i := range result.Sessions {
+		s.estimate(ctx, &result.Sessions[i])
+	}
 	return result, nil
 }
 
@@ -235,6 +247,7 @@ func (s *Scanner) Detail(ctx context.Context, source, id string) (Session, error
 		if session.Source == SourceCodex {
 			s.enrichCodex(ctx, &session)
 		}
+		s.estimate(ctx, &session)
 		return session, nil
 	}
 	return Session{}, ErrNotFound
@@ -250,6 +263,12 @@ func (s *Scanner) scanSource(ctx context.Context, source string, options Options
 		return s.scanGeminiCLI(ctx, options)
 	case SourceOpenCode:
 		return s.scanOpenCode(ctx, options)
+	case SourceGoose:
+		return s.scanGoose(ctx, options)
+	case SourcePi:
+		return s.scanPi(ctx, options)
+	case SourceCline:
+		return s.scanCline(ctx, options)
 	default:
 		return sourceResult{status: SourceStatus{ID: source, Label: source}}, nil
 	}
@@ -257,7 +276,7 @@ func (s *Scanner) scanSource(ctx context.Context, source string, options Options
 
 func normalizeSources(sources []string) []string {
 	if len(sources) == 0 {
-		return []string{SourceCodex, SourceClaudeCode, SourceGeminiCLI, SourceOpenCode}
+		return []string{SourceCodex, SourceClaudeCode, SourceGeminiCLI, SourceOpenCode, SourceGoose, SourcePi, SourceCline}
 	}
 	seen := map[string]bool{}
 	var out []string
@@ -268,7 +287,7 @@ func normalizeSources(sources []string) []string {
 				continue
 			}
 			switch part {
-			case SourceCodex, SourceClaudeCode, SourceGeminiCLI, SourceOpenCode:
+			case SourceCodex, SourceClaudeCode, SourceGeminiCLI, SourceOpenCode, SourceGoose, SourcePi, SourceCline:
 				seen[part] = true
 				out = append(out, part)
 			}

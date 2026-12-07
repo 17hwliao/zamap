@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -14,6 +15,13 @@ type companionFileState struct {
 	before  []byte
 	after   []byte
 	existed bool
+}
+
+func backupAgentFolder(id string) string {
+	if strings.HasPrefix(id, "wsl:") {
+		return "wsl-" + sha256Hex([]byte(id))
+	}
+	return id
 }
 
 type companionBackup struct {
@@ -33,7 +41,7 @@ type backupMeta struct {
 
 func writeBackupWithCompanions(dataDir, agentID, path string, original []byte, existed bool, companions []companionFileState) (Backup, error) {
 	id := time.Now().UTC().Format("20060102T150405.000000000Z")
-	root := filepath.Join(dataDir, "agent-backups", agentID, id)
+	root := filepath.Join(dataDir, "agent-backups", backupAgentFolder(agentID), id)
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return Backup{}, err
 	}
@@ -85,7 +93,7 @@ func readFullBackupMeta(dir string) (backupMeta, error) {
 }
 
 func restoreBackup(dataDir string, backup Backup) error {
-	root := filepath.Join(dataDir, "agent-backups", backup.AgentID, backup.ID)
+	root := filepath.Join(dataDir, "agent-backups", backupAgentFolder(backup.AgentID), backup.ID)
 	meta, err := readFullBackupMeta(root)
 	if err != nil {
 		return err

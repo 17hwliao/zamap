@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"agentmesh/internal/catalog"
+	"agentmesh/internal/otlp"
 	"agentmesh/internal/privacy"
 	"agentmesh/internal/provider"
 	"agentmesh/internal/provider/ark"
@@ -55,8 +56,9 @@ type Snapshot struct {
 }
 
 type Manager struct {
-	store   *catalog.Store
-	keyring *secrets.Keyring
+	exporter atomic.Pointer[otlp.Exporter]
+	store    *catalog.Store
+	keyring  *secrets.Keyring
 
 	mu      sync.Mutex
 	current atomic.Pointer[Snapshot]
@@ -423,9 +425,15 @@ type runtimeProvider struct {
 	providerID string
 	model      string
 	lastErr    *error
+	route      *usageRoute
 }
 
+type usageRoute struct{ providerID, model string }
+
 func (p *runtimeProvider) Stream(ctx context.Context, request provider.ChatRequest, emit provider.Emit) error {
+	if p.route != nil {
+		*p.route = usageRoute{p.providerID, p.model}
+	}
 	request.Model = p.model
 	err := p.Provider.Stream(ctx, request, emit)
 	if err != nil {
@@ -479,6 +487,7 @@ type trackedStreamer struct {
 	keyID    string
 	model    string
 	lastErr  *error
+	route    *usageRoute
 }
 
 func (s *trackedStreamer) LastUpstreamError() error {
@@ -489,6 +498,7 @@ func (s *trackedStreamer) LastUpstreamError() error {
 }
 
 func (s *trackedStreamer) Stream(ctx context.Context, request provider.ChatRequest, emit provider.Emit) error {
+	started := time.Now()
 	var usage provider.Usage
 	var sawUsage bool
 	err := s.inner.Stream(ctx, request, func(chunk provider.Chunk) error {
@@ -506,7 +516,14 @@ func (s *trackedStreamer) Stream(ctx context.Context, request provider.ChatReque
 	if sawUsage {
 		inputTokens, outputTokens = usage.InputTokens, usage.OutputTokens
 	}
-	s.manager.RecordUsage(context.Background(), s.keyID, s.recorder.provider, s.model, inputTokens, outputTokens, result)
+	providerID, model := s.recorder.provider, s.model
+	if s.route != nil && s.route.model != "" {
+		providerID, model = s.route.providerID, s.route.model
+	}
+	s.manager.recordUsageDetailed(context.Background(), s.keyID, providerID, model, inputTokens, outputTokens, usage.CachedInputTokens, usage.CacheWriteInputTokens, result)
+	if exporter := s.manager.exporter.Load(); exporter != nil {
+		exporter.Record(otlp.Event{Model: model, Provider: providerID, Status: result, Started: started, Duration: time.Since(started), Input: int64(inputTokens), Output: int64(outputTokens)})
+	}
 	s.manager.Audit(context.Background(), s.keyID, "data_request", s.model, result,
 		fmt.Sprintf("provider=%s input_tokens=%d output_tokens=%d", s.recorder.provider, inputTokens, outputTokens))
 	return err
@@ -546,6 +563,7 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 		return nil, false
 	}
 	var lastAttemptErr error
+	route := &usageRoute{}
 	providers := make([]provider.Provider, 0, len(models))
 	for _, item := range models {
 		if item.Provider.Adapter == nil || r.manager.cooldownActive(item.Provider.Catalog.ID, item.Catalog.PublicID) {
@@ -555,6 +573,7 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 			Provider: item.Provider.Adapter, manager: r.manager,
 			providerID: item.Provider.Catalog.ID, model: item.Catalog.PublicID,
 			lastErr: &lastAttemptErr,
+			route:   route,
 		})
 	}
 	if len(providers) == 0 {
@@ -565,6 +584,7 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 		inner: router.NewWithObserver(providers, recorder), recorder: recorder,
 		manager: r.manager, keyID: tenantID, model: model,
 		lastErr: &lastAttemptErr,
+		route:   route,
 	}, true
 }
 

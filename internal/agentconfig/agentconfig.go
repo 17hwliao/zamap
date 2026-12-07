@@ -167,7 +167,7 @@ func List(env Env) []State {
 		}
 		out = append(out, state)
 	}
-	return out
+	return append(out, cachedWSLStates()...)
 }
 
 // Preview renders the exact bytes that Apply would write.
@@ -199,7 +199,7 @@ func Preview(env Env, id string, target Target) (Change, error) {
 		return Change{}, err
 	}
 	changed := string(before) != string(after)
-	if id == "codex" {
+	if id == "codex" || strings.HasSuffix(id, ":codex") {
 		compPath, compAfter, cErr := prepareCodexCatalogFile(path, target)
 		if cErr != nil {
 			return Change{}, cErr
@@ -216,9 +216,9 @@ func Preview(env Env, id string, target Target) (Change, error) {
 	}
 	return Change{
 		AgentID: id, Path: path,
-		Before: redactSecrets(redact(string(before), target.APIKey)),
-		After:  redactSecrets(redact(string(after), target.APIKey)),
-		Diff:   redactSecrets(redact(unifiedDiff(string(before), string(after), path), target.APIKey)),
+		Before:  redactSecrets(redact(string(before), target.APIKey)),
+		After:   redactSecrets(redact(string(after), target.APIKey)),
+		Diff:    redactSecrets(redact(unifiedDiff(string(before), string(after), path), target.APIKey)),
 		Changed: changed, Warnings: warnings,
 	}, nil
 }
@@ -259,7 +259,7 @@ func Apply(env Env, dataDir, id string, target Target) (ApplyResult, error) {
 
 	var companions []companionFileState
 	companionChanged := false
-	if id == "codex" {
+	if id == "codex" || strings.HasSuffix(id, ":codex") {
 		compPath, compAfter, cErr := prepareCodexCatalogFile(path, target)
 		if cErr != nil {
 			return ApplyResult{}, cErr
@@ -348,7 +348,7 @@ func Backups(dataDir, id string) ([]Backup, error) {
 	if _, err := findAdapter(id); err != nil {
 		return nil, err
 	}
-	root := filepath.Join(dataDir, "agent-backups", id)
+	root := filepath.Join(dataDir, "agent-backups", backupAgentFolder(id))
 	entries, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return []Backup{}, nil
@@ -389,7 +389,7 @@ func Rollback(env Env, dataDir, id, backupID string) (ApplyResult, error) {
 	if err := rejectUnsafePath(path); err != nil {
 		return ApplyResult{}, err
 	}
-	backup, err := readBackupMeta(filepath.Join(dataDir, "agent-backups", id, backupID))
+	backup, err := readBackupMeta(filepath.Join(dataDir, "agent-backups", backupAgentFolder(id), backupID))
 	if err != nil {
 		return ApplyResult{}, err
 	}
@@ -403,6 +403,12 @@ func Rollback(env Env, dataDir, id, backupID string) (ApplyResult, error) {
 }
 
 func findAdapter(id string) (*adapter, error) {
+	if strings.HasPrefix(id, "wsl:") {
+		if ad := cachedWSLAdapter(id); ad != nil {
+			return ad, nil
+		}
+		return nil, ErrUnsupported
+	}
 	for _, ad := range allAdapters() {
 		if ad.id == id {
 			return ad, nil

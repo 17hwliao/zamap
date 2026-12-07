@@ -40,10 +40,11 @@ type ChatRequest struct {
 
 // Usage is provider-observed usage; only verified actual usage settles money.
 type Usage struct {
-	InputTokens       int  `json:"input_tokens"`
-	OutputTokens      int  `json:"output_tokens"`
-	Estimated         bool `json:"estimated"`
-	CachedInputTokens int  `json:"cached_input_tokens,omitempty"`
+	InputTokens           int  `json:"input_tokens"`
+	OutputTokens          int  `json:"output_tokens"`
+	Estimated             bool `json:"estimated"`
+	CachedInputTokens     int  `json:"cached_input_tokens,omitempty"`
+	CacheWriteInputTokens int  `json:"cache_write_input_tokens,omitempty"`
 }
 
 // Chunk is one incremental stream result.
