@@ -6,7 +6,7 @@
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#03050a">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; object-src 'none'">
-  <title>AgentMesh 本地工作台</title>
+  <title>Zamap 本地工作台</title>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./style.css">
@@ -17,11 +17,11 @@
   <a class="skip-link" href="#main">跳到主要内容</a>
 
   <div class="app-shell">
-    <aside id="app-sidebar" class="app-sidebar" aria-label="AgentMesh 导航">
-      <div class="brand" aria-label="AgentMesh">
+    <aside id="app-sidebar" class="app-sidebar" aria-label="Zamap 导航">
+      <div class="brand" aria-label="Zamap">
         <img class="brand-mark" src="./icon.svg" width="38" height="38" alt="">
         <span class="brand-copy">
-          <span class="brand-name">AgentMesh</span>
+          <span class="brand-name">Zamap</span>
           <span class="brand-subtitle">LOCAL WORKBENCH</span>
         </span>
       </div>
@@ -268,6 +268,14 @@
           </div>
           <button id="refresh-agents" class="button button-small" type="button">重新检测</button>
         </div>
+          <div class="form-grid product-panel">
+            <label class="field span-6" for="agent-scope"><span>显示范围</span><select id="agent-scope"><option value="detected">已检测到</option><option value="all">全部 103+ Agent</option></select></label>
+            <label class="field span-6" for="agent-search"><span>搜索 Agent</span><input id="agent-search" type="search" placeholder="名称、协议或 ID"></label>
+          </div>
+          <article class="panel product-panel"><h3>Profiles 方案</h3>
+            <form id="profile-form" class="form-grid"><label class="field span-8" for="profile-name"><span>方案名称</span><input id="profile-name" maxlength="64" required></label><div class="span-4"><button type="submit" class="button button-primary">保存当前方案</button></div></form>
+            <p class="hint">保存所有已连接 Agent 的模型设置；切换前确认，将按备份机制写入本机配置。</p><div id="profiles-list" class="product-list" role="status"></div>
+          </article>
 
         <div class="table-shell">
           <table>
@@ -353,7 +361,7 @@
           <div>
             <p class="section-kicker">Sessions</p>
             <h2 id="sessions-heading">本机会话</h2>
-            <p class="section-description">只读索引 Codex、Claude Code、Gemini CLI 与 OpenCode 已经写在本机的会话元数据。AgentMesh 不复制、不保存对话正文；标题只用于本页展示。</p>
+            <p class="section-description">只读索引 Codex、Claude Code、Gemini CLI 与 OpenCode 已经写在本机的会话元数据。Zamap 不复制、不保存对话正文；标题只用于本页展示。</p>
           </div>
           <button id="refresh-sessions" class="button button-small" type="button">刷新会话</button>
         </div>
@@ -416,15 +424,16 @@
           <div>
             <p class="section-kicker">Library</p>
             <h2 id="library-heading">资源库</h2>
-            <p class="section-description">把共享指令保存一次，再写入各 Agent 的全局指令文件。每次写入都带托管标记，回滚只删除 AgentMesh 自己写入的块。</p>
+            <p class="section-description">把共享指令保存一次，再写入各 Agent 的全局指令文件。每次写入都带托管标记，回滚只删除 Zamap 自己写入的块。</p>
           </div>
           <button id="refresh-library" class="button button-small" type="button">刷新资源库</button>
         </div>
 
         <div class="library-grid">
           <div class="panel">
-            <h3>新建指令资产</h3>
+              <h3>新建共享资产</h3>
             <form id="library-form" class="form-grid">
+                <label class="field span-12" for="library-kind"><span>资产类型</span><select id="library-kind"><option value="instruction">指令</option><option value="mcp_server">MCP 服务（JSON）</option><option value="skill">Skill</option><option value="subagent">子 Agent</option></select></label>
               <label class="field span-6" for="library-name">
                 <span>名称</span>
                 <input id="library-name" type="text" maxlength="80" required placeholder="例如：团队回答规范" />
@@ -434,9 +443,10 @@
                 <input id="library-description" type="text" maxlength="300" placeholder="一句话说明用途" />
               </label>
               <label class="field span-12" for="library-content">
-                <span>指令内容</span>
+                <span>资产内容</span>
                 <textarea id="library-content" rows="6" maxlength="65536" required placeholder="始终使用简体中文回答。&#10;不要编造命令输出。"></textarea>
               </label>
+              <p id="library-kind-help" class="hint span-12" role="status">指令支持自由名称与纯文本内容。</p>
               <div class="field span-12">
                 <span aria-hidden="true">&nbsp;</span>
                 <button id="library-create" class="button button-small" type="submit">保存到资源库</button>
@@ -512,6 +522,21 @@
         </div>
         <p id="usage-timestamp" class="meta-line" aria-live="polite">尚未加载用量。</p>
         <p id="usage-error" class="form-error" role="alert" hidden></p>
+          <article class="panel product-panel">
+            <div class="section-heading"><h3>估算账单与模型价格</h3><button id="refresh-bills" class="button" type="button">刷新账单</button></div>
+            <label class="field" for="bill-currency"><span>显示币种</span><select id="bill-currency"><option>USD</option><option>CNY</option></select></label>
+            <p class="hint">按模型价格与用量估算，非服务商发票；缺少价格的请求单独列出。人民币按内置固定估算汇率换算。</p>
+            <p id="bills-status" role="status">尚未加载账单。</p><div id="bills-list" class="product-list"></div>
+            <details><summary>自定义模型价格</summary><form id="price-form" class="form-grid">
+              <label class="field span-6" for="price-model"><span>模型 ID</span><input id="price-model" required></label>
+              <label class="field span-6" for="price-currency"><span>价格币种</span><select id="price-currency"><option>USD</option><option>CNY</option></select></label>
+              <label class="field span-6" for="price-input"><span>输入 / 百万 token</span><input id="price-input" type="number" min="0" step="any" required></label>
+              <label class="field span-6" for="price-output"><span>输出 / 百万 token</span><input id="price-output" type="number" min="0" step="any" required></label>
+              <label class="field span-6" for="price-cache-read"><span>缓存读取 / 百万 token</span><input id="price-cache-read" type="number" min="0" step="any" value="0" required></label>
+              <label class="field span-6" for="price-cache-write"><span>缓存写入 / 百万 token</span><input id="price-cache-write" type="number" min="0" step="any" value="0" required></label>
+              <div class="span-12"><button class="button button-primary" type="submit">保存价格</button></div>
+            </form><div id="prices-list" class="product-list"></div></details>
+          </article>
 
         <div class="summary-grid" aria-label="用量窗口汇总">
           <article class="summary-card">
@@ -722,6 +747,29 @@
           </table>
         </div>
 
+        <article class="panel product-panel"><h3>平台工具与加密同步</h3>
+          <p>MCP 接入：<code id="mcp-address">等待网关地址</code>（POST，使用网关 Key）</p>
+          <p class="hint">内置 web_search、fetch_url、save_memory、search_memory、list_memories、delete_memory；搜索源可在下方配置。</p>
+          <form id="memory-search-form" class="form-grid"><label class="field span-8" for="memory-query"><span>共享 Memory 搜索</span><input id="memory-query" type="search"></label><div class="span-4"><button type="submit" class="button">搜索记忆</button></div></form><div id="memory-list" class="product-list" role="status"></div>
+          <details><summary>WebDAV / S3 同步设置</summary><form id="sync-form" class="form-grid" autocomplete="off">
+            <label class="field span-6" for="sync-backend"><span>存储类型</span><select id="sync-backend"><option value="webdav">WebDAV</option><option value="s3">S3</option></select></label>
+            <label class="field span-6" for="sync-name"><span>加密归档文件名</span><input id="sync-name" value="zamap.zmb" required></label>
+            <label class="field span-12" for="sync-endpoint"><span>服务地址</span><input id="sync-endpoint" type="url" required placeholder="https://storage.example.com/zamap"></label>
+            <label class="field span-6" for="sync-username"><span>WebDAV 用户名</span><input id="sync-username" autocomplete="off"></label>
+            <label class="field span-6" for="sync-password"><span>WebDAV 密码</span><input id="sync-password" type="password" autocomplete="new-password"></label>
+            <label class="field span-6" for="sync-bucket"><span>S3 Bucket</span><input id="sync-bucket"></label>
+            <label class="field span-6" for="sync-region"><span>S3 Region</span><input id="sync-region"></label>
+            <label class="field span-6" for="sync-access-key"><span>S3 Access Key</span><input id="sync-access-key" type="password" autocomplete="new-password"></label>
+            <label class="field span-6" for="sync-secret-key"><span>S3 Secret Key</span><input id="sync-secret-key" type="password" autocomplete="new-password"></label>
+            <label class="field span-12" for="sync-session-token"><span>S3 临时会话凭证（可选）</span><input id="sync-session-token" type="password" autocomplete="new-password"></label>
+            <div class="span-12"><button type="submit" class="button button-primary">保存同步设置</button></div>
+          </form></details>
+          <form id="sync-action-form" class="form-grid" autocomplete="off"><label class="field span-8" for="sync-passphrase"><span>加密归档密码（仅本次使用）</span><input id="sync-passphrase" type="password" autocomplete="new-password" required></label><div class="span-4 row-actions"><button type="submit" name="action" value="push" class="button">Push 上传</button><button type="submit" name="action" value="pull" class="button button-danger">Pull 还原</button></div></form>
+          <p id="sync-status" role="status">尚未加载同步设置。Pull 会还原网关配置，请先备份。</p>
+          <form id="otlp-form" class="form-grid"><label class="field span-4" for="otlp-enabled"><span>导出运行遥测</span><input id="otlp-enabled" type="checkbox" class="toggle"></label><label class="field span-8" for="otlp-endpoint"><span>OTLP HTTP 接收地址</span><input id="otlp-endpoint" type="url" placeholder="http://127.0.0.1:4318"></label><div class="span-12"><button type="submit" class="button">保存遥测设置</button></div></form>
+          <p id="platform-status" role="status">遥测默认关闭；不包含提示词、凭据或记忆正文。</p>
+          <details><summary>搜索工具来源</summary><form id="tools-form" class="form-grid"><label class="field span-12" for="tools-sources"><span>搜索源配置（JSON 数组）</span><textarea id="tools-sources" rows="6" spellcheck="false">[]</textarea></label><p class="hint span-12">配置格式参见 README。保存时请提供真实搜索 API Key；已保存凭据以星号显示。</p><div class="span-12"><button type="submit" class="button">保存搜索来源</button></div></form></details>
+        </article>
         <form id="local-model-import-form" class="panel inset-panel" autocomplete="off">
           <h3>导入本地模型来源</h3>
           <div class="form-grid">
@@ -768,10 +816,12 @@
           </div>
           <button id="refresh-providers" class="button button-small" type="button">刷新服务商</button>
         </div>
+          <article class="panel product-panel"><h3>导入服务商链接</h3><form id="import-link-form" class="form-grid" autocomplete="off"><label class="field span-12" for="import-link"><span>zamap://import 链接</span><input id="import-link" type="password" autocomplete="new-password" required placeholder="zamap://import?slug=..."></label><div class="span-12 row-actions"><button type="submit" class="button">预览链接</button><button id="import-link-confirm" type="button" class="button button-primary" disabled>确认导入</button></div></form><p id="import-link-preview" role="status">链接可能包含 API Key，仅发送给本机管理面。</p></article>
 
         <div class="section-grid">
           <form id="provider-form" class="panel inset-panel" autocomplete="off">
             <h3>添加服务商</h3>
+              <label class="field" for="provider-preset"><span>从内置预设快速填充</span><select id="provider-preset"><option value="">选择预设（保留手动编辑）</option></select></label>
             <div class="form-grid">
               <label class="field span-3" for="provider-slug">
                 <span>Slug</span>
@@ -792,9 +842,10 @@
                 <span>类型</span>
                 <select id="provider-kind" name="kind">
                   <option value="openai_compatible" selected>OpenAI 兼容</option>
+                    <option value="gemini">Google Gemini</option>
                   <option value="workbuddy">WorkBuddy 国内版</option>
                   <option value="workbuddy-ai">WorkBuddy AI 国际版</option>
-                  <option value="agentmesh">AgentMesh 远程</option>
+                  <option value="agentmesh">Zamap 远程</option>
                   <option value="ollama">Ollama 本地</option>
                   <option value="lmstudio">LM Studio 本地</option>
                 </select>
@@ -899,6 +950,8 @@
               <span>名称</span>
               <input id="routing-group-name" name="name" type="text" required autocomplete="off" spellcheck="false" placeholder="例如 auto">
             </label>
+              <label class="field span-6" for="routing-strategy"><span>路由策略</span><select id="routing-strategy"><option>smart</option><option>order</option><option>rotate</option><option>usage</option><option>weight</option><option>pace</option></select></label>
+              <label class="field span-6" for="routing-affinity"><span>会话亲和</span><select id="routing-affinity"><option>auto</option><option>session</option><option>turn</option><option>off</option><option>strict</option></select></label>
             <label class="field span-5" for="routing-group-description">
               <span>描述 <span class="optional">可选</span></span>
               <input id="routing-group-description" name="description" type="text" autocomplete="off" placeholder="用途说明">

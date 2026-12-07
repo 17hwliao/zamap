@@ -32,6 +32,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "serve", "start":
 		return runServe(args[1:], stdout, stderr)
+	case "provider", "group", "quota", "bills", "web", "tui":
+		return runControl(args[0], args[1:], stdout, stderr)
+	case "uninstall":
+		return runUninstall(args[1:], stdout, stderr)
 	case "version", "-v", "--version":
 		fmt.Fprintf(stdout, "zamap %s\n", version)
 		return 0
@@ -54,6 +58,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if strings.HasPrefix(args[0], "-") {
 			return runServe(args, stdout, stderr)
 		}
+		if len(args) >= 2 {
+			id := agentAlias(args[0])
+			for _, a := range agentconfig.List(agentconfig.Env{Home: os.TempDir()}) {
+				if a.ID == id {
+					return runAgents(append([]string{"connect", "--agent", id, "--model", args[1]}, args[2:]...), stdout, stderr)
+				}
+			}
+		}
 		fmt.Fprintf(stderr, "unknown command %q\n\n", args[0])
 		printUsage(stderr)
 		return 2
@@ -71,6 +83,12 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  zamap profiles [list|delete]                Manage saved profiles")
 	fmt.Fprintln(w, "  zamap presets                               List all 44+ built-in provider presets")
 	fmt.Fprintln(w, "  zamap version                               Show version information")
+	fmt.Fprintln(w, "  zamap <agent-or-alias> <model> [flags]        Connect an agent to a model")
+	fmt.Fprintln(w, "  zamap provider add <preset> <api-key> | list | import --from claude-code|opencode|link")
+	fmt.Fprintln(w, "  zamap group add <name> --models m1,m2 [--strategy smart] [--affinity auto] | list")
+	fmt.Fprintln(w, "  zamap quota | bills [--currency USD|CNY]      Quotas, usage and estimated bills")
+	fmt.Fprintln(w, "  zamap web | tui [--once] [--admin-url URL]    Workbench URL or terminal workbench")
+	fmt.Fprintln(w, "  zamap uninstall [--dry-run] [--purge]         Restore connected agent configuration")
 	fmt.Fprintln(w, "  zamap search [flags] <query>                 Search configured sources through MCP")
 	fmt.Fprintln(w, "  zamap tool [flags] <name> <json-args>         Call an authenticated MCP tool")
 	fmt.Fprintln(w, "  zamap sync push|pull [flags]                 Sync encrypted configuration (running gateway)")
@@ -107,6 +125,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 	ipRPM := fs.Int("ip-rpm", 0, "maximum data requests per client IP per minute (0 = unlimited)")
 	maxBodyBytes := fs.Int64("max-body-bytes", 0, "maximum data request body size in bytes (0 = unlimited)")
 	dailyTokenLimit := fs.Int("daily-token-limit", 0, "global daily token ceiling (0 = unlimited)")
+	subscriptionAdapters := fs.Bool("enable-subscription-adapters", false, "experimental local-only subscription adapter framework (explicit registration required)")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -164,21 +183,22 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	err := standalone.Run(ctx, standalone.Config{
-		DataDir:             *dataDir,
-		DataAddr:            *dataAddr,
-		AdminAddr:           *adminAddr,
-		AllowLANListen:      *allowLAN,
-		RequireAdminToken:   *requireAdminToken,
-		RotateLocalKey:      *rotateLocalKey,
-		ResetAdminToken:     *resetAdminToken,
-		BackupDir:           *backupDir,
-		RestoreDir:          *restoreDir,
-		MaxConcurrent:       *maxConcurrent,
-		IPRequestsPerMinute: *ipRPM,
-		MaxBodyBytes:        *maxBodyBytes,
-		DailyTokenLimit:     *dailyTokenLimit,
-		Stdout:              stdout,
-		Stderr:              stderr,
+		EnableSubscriptionAdapters: *subscriptionAdapters,
+		DataDir:                    *dataDir,
+		DataAddr:                   *dataAddr,
+		AdminAddr:                  *adminAddr,
+		AllowLANListen:             *allowLAN,
+		RequireAdminToken:          *requireAdminToken,
+		RotateLocalKey:             *rotateLocalKey,
+		ResetAdminToken:            *resetAdminToken,
+		BackupDir:                  *backupDir,
+		RestoreDir:                 *restoreDir,
+		MaxConcurrent:              *maxConcurrent,
+		IPRequestsPerMinute:        *ipRPM,
+		MaxBodyBytes:               *maxBodyBytes,
+		DailyTokenLimit:            *dailyTokenLimit,
+		Stdout:                     stdout,
+		Stderr:                     stderr,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "zamap error: %v\n", err)
@@ -244,9 +264,9 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 		agentID := fs.String("agent", "", "agent ID (e.g. claude-code, codex, opencode, gemini-cli, goose)")
 		model := fs.String("model", "", "public model ID (e.g. provider/model)")
 		baseURL := fs.String("base-url", "http://127.0.0.1:18080", "gateway base URL")
-		apiKey := fs.String("api-key", "", "gateway API key")
+		apiKey := fs.String("api-key", os.Getenv("ZAMAP_API_KEY"), "gateway API key (defaults to ZAMAP_API_KEY)")
 		effort := fs.String("effort", "", "reasoning effort (low|medium|high)")
-		backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory for apply/connect")
+		backupDir := fs.String("backup-dir", defaultAgentBackupDir(), "backup directory for apply/connect")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
@@ -286,7 +306,7 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("zamap agents drift", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		agentID := fs.String("agent", "", "agent ID")
-		backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
+		backupDir := fs.String("backup-dir", defaultAgentBackupDir(), "backup directory")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
@@ -307,7 +327,7 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 		fs := flag.NewFlagSet("zamap agents disconnect", flag.ContinueOnError)
 		fs.SetOutput(stderr)
 		agentID := fs.String("agent", "", "agent ID")
-		backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
+		backupDir := fs.String("backup-dir", defaultAgentBackupDir(), "backup directory")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
@@ -327,7 +347,7 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 		fs.SetOutput(stderr)
 		agentID := fs.String("agent", "", "agent ID")
 		backupID := fs.String("backup-id", "", "backup ID to restore")
-		backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
+		backupDir := fs.String("backup-dir", defaultAgentBackupDir(), "backup directory")
 		if err := fs.Parse(rest); err != nil {
 			return 2
 		}
@@ -352,8 +372,8 @@ func runSaveProfile(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("zamap save", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	desc := fs.String("desc", "", "profile description")
-	backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
-	if err := fs.Parse(args); err != nil {
+	backupDir := fs.String("backup-dir", defaultAgentBackupDir(), "backup directory")
+	if err := fs.Parse(flagsFirst(args)); err != nil {
 		return 2
 	}
 	if fs.NArg() < 1 {
@@ -373,9 +393,9 @@ func runUseProfile(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("zamap use", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	baseURL := fs.String("base-url", "http://127.0.0.1:18080", "default gateway base URL")
-	apiKey := fs.String("api-key", "", "gateway API key")
-	backupDir := fs.String("backup-dir", filepath.Join(defaultDataDir(), "agent-backups"), "backup directory")
-	if err := fs.Parse(args); err != nil {
+	apiKey := fs.String("api-key", os.Getenv("ZAMAP_API_KEY"), "gateway API key (defaults to ZAMAP_API_KEY)")
+	backupDir := fs.String("backup-dir", defaultAgentBackupDir(), "backup directory")
+	if err := fs.Parse(flagsFirst(args)); err != nil {
 		return 2
 	}
 	if fs.NArg() < 1 {
@@ -398,7 +418,7 @@ func runProfiles(args []string, stdout, stderr io.Writer) int {
 		sub = args[0]
 		rest = args[1:]
 	}
-	backupDir := filepath.Join(defaultDataDir(), "agent-backups")
+	backupDir := defaultAgentBackupDir()
 	switch sub {
 	case "list":
 		profiles, err := agentconfig.ListProfiles(backupDir)

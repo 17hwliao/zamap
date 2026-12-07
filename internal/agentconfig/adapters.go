@@ -8,7 +8,7 @@ import (
 var adapters = []*adapter{
 	{
 		id: "opencode", name: "OpenCode", protocol: "openai-chat", support: "full",
-		notes: []string{"写入 opencode.json；API Key 以明文保存在本机配置中", "使用 OpenAI Chat Completions 端点"},
+		notes:  []string{"写入 opencode.json；API Key 以明文保存在本机配置中", "使用 OpenAI Chat Completions 端点"},
 		paths:  openCodePaths,
 		read:   readOpenCode,
 		edit:   editOpenCode,
@@ -16,7 +16,7 @@ var adapters = []*adapter{
 	},
 	{
 		id: "claude-code", name: "Claude Code", protocol: "anthropic-messages", support: "full",
-		notes: []string{"写入 ~/.claude/settings.json 的 env 字段", "使用 Anthropic Messages 端点；输出上限固定为 4096"},
+		notes:  []string{"写入 ~/.claude/settings.json 的 env 字段", "使用 Anthropic Messages 端点；输出上限固定为 4096"},
 		paths:  claudeCodePaths,
 		read:   readClaudeCode,
 		edit:   editClaudeCode,
@@ -24,7 +24,7 @@ var adapters = []*adapter{
 	},
 	{
 		id: "codex", name: "Codex", protocol: "openai-responses", support: "full",
-		notes: []string{"写入 config.toml（wire_api = \"responses\"）与同目录 agentmesh-models.json", "支持模型热切换、思考强度（model_reasoning_effort）与多模态输入"},
+		notes:  []string{"写入 config.toml（wire_api = \"responses\"）与同目录 agentmesh-models.json", "支持模型热切换、思考强度（model_reasoning_effort）与多模态输入"},
 		paths:  codexPaths,
 		read:   readCodex,
 		edit:   editCodex,
@@ -32,7 +32,7 @@ var adapters = []*adapter{
 	},
 	{
 		id: "gemini-cli", name: "Gemini CLI", protocol: "gemini", support: "full",
-		notes: []string{"写入 ~/.gemini/settings.json 的 model.name 与 env.GOOGLE_GEMINI_BASE_URL", "使用 Gemini 原生 /v1beta/models 端点"},
+		notes:  []string{"写入 ~/.gemini/settings.json 的 model.name 与 env.GOOGLE_GEMINI_BASE_URL", "使用 Gemini 原生 /v1beta/models 端点"},
 		paths:  geminiPaths,
 		read:   readGemini,
 		edit:   editGemini,
@@ -126,6 +126,9 @@ func editOpenCode(raw []byte, target Target) ([]byte, []string, error) {
 		}
 	}
 	apiKey := strings.TrimSpace(target.APIKey)
+	if apiKey == "" {
+		apiKey = jsonGet(raw, "provider.agentmesh.options.apiKey")
+	}
 	if apiKey == "" {
 		apiKey = "{env:AGENTMESH_API_KEY}"
 	}

@@ -27,6 +27,7 @@ func (a *App) DataHandler() http.Handler {
 	mux.Handle("/v1/models/", authenticated)
 	mux.Handle("/v1/messages", a.anthropicCompat(privacyAuthenticated))
 	mux.Handle("/v1/messages/count_tokens", a.authenticate(http.HandlerFunc(a.handleCountTokens)))
+	mux.Handle("/subscription/", a.authenticate(http.HandlerFunc(a.handleSubscription)))
 	a.registerExtendedDataRoutes(mux)
 	mux.HandleFunc("/", a.handleLanding)
 	if a.limiter == nil {

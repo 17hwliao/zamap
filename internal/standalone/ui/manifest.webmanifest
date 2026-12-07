@@ -1,6 +1,6 @@
 {
-  "name": "AgentMesh Local Gateway",
-  "short_name": "AgentMesh",
+  "name": "Zamap Local Gateway",
+  "short_name": "Zamap",
   "description": "Local gateway control plane",
   "start_url": "/admin/",
   "scope": "/admin/",

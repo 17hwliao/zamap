@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"agentmesh/internal/agentconfig"
@@ -42,6 +43,7 @@ func (s *adminService) listAgents(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"data":             agentconfig.List(s.app.agentEnv()),
+		"drift":            s.agentDrift(),
 		"models":           models,
 		"default_base_url": s.app.dataURL,
 	})
@@ -98,7 +100,7 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			return
 		}
 		target := s.buildAgentTarget(agentID, input.agentTargetInput)
-		result, err := agentconfig.Connect(env, s.app.cfg.DataDir, agentID, target)
+		result, err := agentconfig.Connect(env, s.app.agentBackupDir(), agentID, target)
 		if err != nil {
 			s.app.manager.Audit(r.Context(), sessionActor(session), "agent.configure", agentID, "error", err.Error())
 			writeAgentError(w, err)
@@ -114,7 +116,7 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 			return
 		}
-		status, err := agentconfig.Drift(env, s.app.cfg.DataDir, agentID)
+		status, err := agentconfig.Drift(env, s.app.agentBackupDir(), agentID)
 		if err != nil {
 			writeAgentError(w, err)
 			return
@@ -138,7 +140,7 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			writeError(w, http.StatusUnprocessableEntity, "agent_disconnect_requires_confirm")
 			return
 		}
-		result, err := agentconfig.Disconnect(env, s.app.cfg.DataDir, agentID)
+		result, err := agentconfig.Disconnect(env, s.app.agentBackupDir(), agentID)
 		if err != nil {
 			s.app.manager.Audit(r.Context(), sessionActor(session), "agent.disconnect", agentID, "error", err.Error())
 			writeAgentError(w, err)
@@ -151,7 +153,7 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
 			return
 		}
-		backups, err := agentconfig.Backups(s.app.cfg.DataDir, agentID)
+		backups, err := agentconfig.Backups(s.app.agentBackupDir(), agentID)
 		if err != nil {
 			writeAgentError(w, err)
 			return
@@ -174,7 +176,7 @@ func (s *adminService) mutateAgent(w http.ResponseWriter, r *http.Request, sessi
 			writeError(w, http.StatusUnprocessableEntity, "agent_rollback_requires_confirm")
 			return
 		}
-		result, err := agentconfig.Rollback(env, s.app.cfg.DataDir, agentID, input.BackupID)
+		result, err := agentconfig.Rollback(env, s.app.agentBackupDir(), agentID, input.BackupID)
 		if err != nil {
 			s.app.manager.Audit(r.Context(), sessionActor(session), "agent.rollback", agentID, "error", err.Error())
 			writeAgentError(w, err)
@@ -252,4 +254,24 @@ func writeAgentError(w http.ResponseWriter, err error) {
 	default:
 		writeError(w, http.StatusInternalServerError, "agent_operation_failed")
 	}
+}
+
+// Retain compatibility with pre-product web connections stored at the root.
+func (a *App) agentBackupDir() string {
+	canonical := filepath.Join(a.cfg.DataDir, "agent-backups")
+	if _, err := os.Stat(filepath.Join(canonical, "applied.json")); os.IsNotExist(err) {
+		if _, err := os.Stat(filepath.Join(a.cfg.DataDir, "applied.json")); err == nil {
+			return a.cfg.DataDir
+		}
+	}
+	return canonical
+}
+func (s *adminService) agentDrift() map[string]agentconfig.DriftStatus {
+	out := map[string]agentconfig.DriftStatus{}
+	for _, a := range agentconfig.List(s.app.agentEnv()) {
+		if status, err := agentconfig.Drift(s.app.agentEnv(), s.app.agentBackupDir(), a.ID); err == nil {
+			out[a.ID] = status
+		}
+	}
+	return out
 }

@@ -27,42 +27,45 @@ import (
 	"agentmesh/internal/pricing"
 	"agentmesh/internal/searchmcp"
 	"agentmesh/internal/secrets"
+	"agentmesh/internal/subscription"
 )
 
 type Config struct {
-	DataDir             string
-	DataAddr            string
-	AdminAddr           string
-	AllowLANListen      bool
-	RequireAdminToken   bool
-	RotateLocalKey      bool
-	ResetAdminToken     bool
-	BackupDir           string
-	RestoreDir          string
-	MaxConcurrent       int
-	IPRequestsPerMinute int
-	MaxBodyBytes        int64
-	DailyTokenLimit     int
-	AgentEnv            agentconfig.Env
-	SessionEnv          agentsessions.Env
-	LibraryEnv          library.Env
-	Stdout              io.Writer
-	Stderr              io.Writer
+	EnableSubscriptionAdapters bool
+	DataDir                    string
+	DataAddr                   string
+	AdminAddr                  string
+	AllowLANListen             bool
+	RequireAdminToken          bool
+	RotateLocalKey             bool
+	ResetAdminToken            bool
+	BackupDir                  string
+	RestoreDir                 string
+	MaxConcurrent              int
+	IPRequestsPerMinute        int
+	MaxBodyBytes               int64
+	DailyTokenLimit            int
+	AgentEnv                   agentconfig.Env
+	SessionEnv                 agentsessions.Env
+	LibraryEnv                 library.Env
+	Stdout                     io.Writer
+	Stderr                     io.Writer
 }
 
 type App struct {
-	cfg        Config
-	store      *catalog.Store
-	keyring    *secrets.Keyring
-	manager    *Manager
-	resolver   *Resolver
-	sessions   *agentsessions.Scanner
-	libraryEnv library.Env
-	admin      *adminService
-	adminToken string
-	localKey   string
-	dataURL    string
-	adminURL   string
+	subscriptions *subscription.AccountPool
+	cfg           Config
+	store         *catalog.Store
+	keyring       *secrets.Keyring
+	manager       *Manager
+	resolver      *Resolver
+	sessions      *agentsessions.Scanner
+	libraryEnv    library.Env
+	admin         *adminService
+	adminToken    string
+	localKey      string
+	dataURL       string
+	adminURL      string
 
 	dataServer  *http.Server
 	adminServer *http.Server
@@ -180,17 +183,18 @@ func New(ctx context.Context, cfg Config) (*App, error) {
 		return &App{cfg: cfg, store: store, keyring: keyring, manager: manager, sessions: sessionScanner, libraryEnv: libraryEnv, adminToken: adminToken, localKey: localKey, limiter: newDataLimiter(), dataLock: dataLock}, nil
 	}
 	app := &App{
-		cfg:        cfg,
-		store:      store,
-		keyring:    keyring,
-		manager:    manager,
-		resolver:   NewResolver(manager),
-		sessions:   sessionScanner,
-		libraryEnv: libraryEnv,
-		adminToken: adminToken,
-		localKey:   localKey,
-		limiter:    newDataLimiter(),
-		dataLock:   dataLock,
+		subscriptions: subscription.New(cfg.EnableSubscriptionAdapters, nil),
+		cfg:           cfg,
+		store:         store,
+		keyring:       keyring,
+		manager:       manager,
+		resolver:      NewResolver(manager),
+		sessions:      sessionScanner,
+		libraryEnv:    libraryEnv,
+		adminToken:    adminToken,
+		localKey:      localKey,
+		limiter:       newDataLimiter(),
+		dataLock:      dataLock,
 	}
 	if err := app.initPlatform(ctx); err != nil {
 		_ = app.Close(context.Background())
@@ -283,6 +287,12 @@ func (a *App) Run(ctx context.Context) error {
 	}
 	if err := a.Start(); err != nil {
 		return err
+	}
+	if a.subscriptions != nil && a.subscriptions.Enabled() {
+		go func() {
+			w := &subscription.Warmup{Pool: a.subscriptions, StartHour: 9, Window: time.Hour}
+			_ = w.Run(ctx)
+		}()
 	}
 	fmt.Fprintf(a.cfg.Stdout, "data plane: %s\n", a.dataURL)
 	fmt.Fprintf(a.cfg.Stdout, "admin plane: %s/admin/\n", a.adminURL)

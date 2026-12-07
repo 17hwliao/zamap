@@ -2,7 +2,7 @@ package standalone
 
 import (
 	"net/http"
-	"path/filepath"
+
 	"strings"
 
 	"agentmesh/internal/agentconfig"
@@ -55,7 +55,7 @@ func (s *adminService) handlePresets(w http.ResponseWriter, r *http.Request) {
 
 func (s *adminService) handleProfiles(w http.ResponseWriter, r *http.Request) {
 	s.requireSessionOrWrite(w, r, func(w http.ResponseWriter, r *http.Request, session adminSession) {
-		backupDir := filepath.Join(s.app.cfg.DataDir, "agent-backups")
+		backupDir := s.app.agentBackupDir()
 		switch {
 		case r.URL.Path == "/admin/profiles" && r.Method == http.MethodGet:
 			items, err := agentconfig.ListProfiles(backupDir)

@@ -87,9 +87,136 @@
     }
   }
 
+  const productReads = new Map(), productData = new Map();
+  let libraryEditID = "", routingEditName = "", importPreviewLink = "";
+  const byID = (id) => document.getElementById(id);
+  async function productRead(key, path, render) {
+    const version = (productReads.get(key) || 0) + 1;
+    productReads.set(key, version);
+    try {
+      const value = await request(path);
+      if (productReads.get(key) !== version) return;
+      productData.set(key, value); render(value);
+    } catch (error) {
+      if (productReads.get(key) !== version) return;
+      const status = byID(key + "-status") || byID(key + "-list");
+      if (status) status.textContent = `读取失败，已有设置仍保留：${errorText(error)}`;
+      else showError(error);
+    }
+  }
+  function productList(id, items, describe) {
+    const target = byID(id), fragment = document.createDocumentFragment();
+    if (!items.length) { const p = document.createElement("p"); p.className = "hint"; p.textContent = "暂无记录。"; fragment.append(p); }
+    for (const item of items) { const row = document.createElement("div"); row.className = "product-row"; const copy = document.createElement("span"); copy.textContent = describe(item); row.append(copy); fragment.append(row); }
+    target.replaceChildren(fragment);
+  }
+  function bindProductForm(id, task) {
+    byID(id).addEventListener("submit", (event) => {
+      event.preventDefault(); const button = event.submitter || byID(id).querySelector("button[type=submit]");
+      void runAction(button, () => task(event), "处理中…").finally(() => {
+        if (id === "import-link-form") byID("import-link-confirm").disabled = !importPreviewLink;
+      });
+    });
+  }
+  function loadProfiles() {
+    return productRead("profiles", "/admin/profiles", (value) => {
+      const profiles = extractList(value, ["data"]); productList("profiles-list", profiles, (p) => `${p.name} · ${Object.keys(p.agents || {}).length} 个 Agent`);
+      [...byID("profiles-list").children].forEach((row, i) => {
+        const profile = profiles[i]; if (!profile) return;
+        const apply = rowButton("切换方案", ""), remove = rowButton("删除方案", "button-danger");
+        apply.addEventListener("click", () => {
+          if (!window.confirm(`切换到方案“${profile.name}”？将写入对应 Agent 的本机配置。`)) return;
+          void runAction(apply, async () => { await api(`/admin/profiles/${encodeURIComponent(profile.name)}/apply`, { method: "POST", body: {} }); await loadAgents({ throwOnError: true }); showNotice("方案已切换。"); }, "切换中…");
+        });
+        remove.addEventListener("click", () => {
+          if (!window.confirm(`删除方案“${profile.name}”？`)) return;
+          void runAction(remove, async () => { await api(`/admin/profiles/${encodeURIComponent(profile.name)}`, { method: "DELETE" }); await loadProfiles(); }, "删除中…");
+        }); row.append(apply, remove);
+      });
+    });
+  }
+  function renderBills(value) {
+    const currency = byID("bill-currency").value, bills = extractList(value, ["data"]);
+    let total = 0, unpriced = 0;
+    productList("bills-list", bills, (bill) => {
+      const amount = Number(currency === "CNY" ? bill.cny : bill.usd) || 0; total += amount; unpriced += Number(bill.unpriced_requests) || 0;
+      return `${bill.model || bill.provider_id || bill.key_id || "合计"} · ${bill.requests} 请求 · ${amount.toFixed(6)} ${currency} · 未定价 ${bill.unpriced_requests || 0}`;
+    });
+    byID("bills-status").textContent = `已估算 ${total.toFixed(6)} ${currency} · ${unpriced} 条请求未定价（不计入合计）`;
+  }
+  function loadBills() { return productRead("bills", "/admin/bills", renderBills); }
+  function loadPrices() { return productRead("prices", "/admin/prices", (v) => {
+    const prices = extractList(v, ["data"]);
+    productList("prices-list", prices, (p) => `${p.model} · ${p.currency} / 百万 token · 输入 ${p.input} · 输出 ${p.output} · 缓存读 ${p.cache_read} / 写 ${p.cache_write}${p.custom ? " · 自定义" : ""}`);
+    [...byID("prices-list").children].forEach((row, i) => { const price = prices[i]; if (!price) return; const edit = rowButton("编辑价格", "button-quiet"); edit.addEventListener("click", () => { for (const key of ["model", "currency", "input", "output", "cache_read", "cache_write"]) byID("price-" + key.replaceAll("_", "-")).value = price[key]; byID("price-model").focus(); }); row.append(edit); });
+  }); }
+  async function loadProductView(view) {
+    if (view === "agents") await loadProfiles();
+    if (view === "providers" && !productData.has("presets")) await productRead("presets", "/admin/presets", (v) => {
+      for (const p of extractList(v, ["data"])) { const option = document.createElement("option"); option.value = p.slug; option.textContent = `${p.name} · ${p.category}`; byID("provider-preset").append(option); }
+    });
+    if (view === "usage") await Promise.allSettled([loadBills(), loadPrices()]);
+    if (view === "host") {
+      byID("mcp-address").textContent = (app.agentDefaultBase || "http://127.0.0.1:18080").replace(/\/$/, "") + "/mcp";
+      await Promise.allSettled([
+        loadMemory(),
+        productRead("sync", "/admin/sync/config", (v) => { if (byID("sync-form").dataset.dirty) return; for (const key of ["backend", "endpoint", "username", "password", "bucket", "region", "access_key", "secret_key", "session_token", "name"]) { const node = byID("sync-" + key.replaceAll("_", "-")); node.value = v[key] || (key === "name" ? "zamap.zmb" : key === "backend" ? "webdav" : ""); } byID("sync-status").textContent = v.endpoint ? "已加载加密同步设置。" : "尚未配置云同步。"; }),
+        productRead("platform", "/admin/otlp", (v) => { if (byID("otlp-form").dataset.dirty) return; byID("otlp-enabled").checked = v.enabled === true; byID("otlp-endpoint").value = v.endpoint || ""; byID("platform-status").textContent = v.enabled ? "遥测导出已开启。" : "遥测导出已关闭。"; }),
+        productRead("tools", "/admin/tools/config", (v) => { if (!byID("tools-form").dataset.dirty) byID("tools-sources").value = JSON.stringify(v.sources || [], null, 2); }),
+      ]);
+    }
+  }
+  function loadMemory() { return productRead("memory", "/admin/memory?q=" + encodeURIComponent(byID("memory-query").value), (v) => {
+    const list = Array.isArray(v) ? v : extractList(v, ["data"]);
+    productList("memory-list", list, (m) => `${m.title || m.id} · ${m.project || "共享"} · ${m.content || ""}`);
+  }); }
+  function editRoutingGroup(group) {
+    routingEditName = group.name; ui.routingGroupName.value = group.name; ui.routingGroupName.readOnly = true;
+    ui.routingGroupDescription.value = group.description; ui.routingGroupEnabled.value = String(group.enabled);
+    byID("routing-strategy").value = group.strategy; byID("routing-affinity").value = group.affinityMode;
+    renderRoutingModelPicker();
+    for (const row of ui.routingModelPicker.querySelectorAll("tr[data-model-id]")) {
+      const member = group.members.find((m) => m.modelID === row.dataset.modelId || "group/" + m.modelID === row.dataset.modelId), selected = row.querySelector(".routing-member-select");
+      selected.checked = !!member; selected.dispatchEvent(new Event("change"));
+      if (member) { row.querySelector(".routing-priority").value = member.priority; row.querySelector(".routing-weight").value = member.weight; row.querySelector(".routing-member-enabled").checked = member.enabled; }
+    }
+    ui.routingGroupName.focus(); showNotice(`正在编辑 ${group.name}，提交表单保存。`);
+  }
+  function bindProduct() {
+    for (const id of ["agent-scope", "agent-search"]) byID(id).addEventListener(id === "agent-search" ? "input" : "change", renderAgents);
+    function syncLibraryKind() {
+      const kind = byID("library-kind").value;
+      if (kind === "instruction") ui.libraryName.removeAttribute("pattern");
+      else ui.libraryName.pattern = "[a-z0-9][a-z0-9_-]{0,63}";
+      ui.libraryName.maxLength = kind === "instruction" ? 80 : 64;
+      ui.libraryName.placeholder = kind === "instruction" ? "例如：团队回答规范" : "例如：team-helper（小写字母、数字、下划线、短横线）";
+      ui.libraryContent.maxLength = kind === "mcp_server" ? 16384 : kind === "instruction" ? 65536 : 262144;
+      ui.libraryContent.placeholder = kind === "mcp_server" ? '{"command":"npx","args":["-y","your-mcp-server"]}' : "输入要共享的文本或 Markdown 内容。";
+      byID("library-kind-help").textContent = kind === "instruction" ? "指令支持自由名称与纯文本内容。" : kind === "mcp_server" ? "名称须为 1–64 位小写标识；内容为含 command 或 url 的 MCP 服务 JSON，最大 16 KiB。" : "名称须为 1–64 位小写标识；内容为非空 Markdown，最大 256 KiB。";
+    }
+    byID("library-kind").addEventListener("change", () => { libraryEditID = ""; syncLibraryKind(); renderLibrary(); });
+    syncLibraryKind();
+    ui.libraryBody.addEventListener("click", (e) => { const b = e.target.closest("[data-library-action=edit]"); if (!b) return; const asset = app.library?.assets?.find((a) => a.id === b.dataset.libraryId); if (!asset) return; libraryEditID = asset.id; byID("library-kind").value = asset.kind; ui.libraryName.value = asset.name; ui.libraryDescription.value = asset.description || ""; ui.libraryContent.value = asset.content; ui.libraryName.focus(); showNotice("编辑资产后点击保存。"); });
+    bindProductForm("profile-form", async () => { await api("/admin/profiles", { method: "POST", body: { name: byID("profile-name").value.trim() } }); await loadProfiles(); showNotice("当前方案已保存。"); });
+    byID("provider-preset").addEventListener("change", () => { const p = productData.get("presets")?.data?.find((p) => p.slug === byID("provider-preset").value); if (!p) return; ui.providerSlug.value = p.slug; ui.providerName.value = p.name; ui.providerBaseUrl.value = p.base_url; ui.providerKind.value = p.kind; ui.providerAuthType.value = p.auth_type; });
+    byID("import-link").addEventListener("input", () => { importPreviewLink = ""; byID("import-link-confirm").disabled = true; byID("import-link-preview").textContent = "链接已更改，请重新预览。"; });
+    bindProductForm("import-link-form", async () => { const link = byID("import-link").value.trim(); const v = await api("/admin/presets/import-link", { method: "POST", body: { link, confirm: false } }); if (link !== byID("import-link").value.trim()) return; const p = v.preview; byID("import-link-preview").textContent = `${p.name} · ${p.slug} · ${p.kind} · ${p.base_url} · ${p.api_key ? "含凭据（已隐藏）" : "无凭据"}`; importPreviewLink = link; byID("import-link-confirm").disabled = false; });
+    byID("import-link-confirm").addEventListener("click", () => { if (!importPreviewLink || importPreviewLink !== byID("import-link").value.trim()) return; void runAction(byID("import-link-confirm"), async () => { await api("/admin/presets/import-link", { method: "POST", body: { link: importPreviewLink, confirm: true } }); importPreviewLink = ""; byID("import-link").value = ""; byID("import-link-preview").textContent = "服务商已导入。"; await loadProviders({ throwOnError: true }); }, "导入中…").finally(() => { byID("import-link-confirm").disabled = !importPreviewLink; }); });
+    byID("bill-currency").addEventListener("change", () => { if (productData.has("bills")) renderBills(productData.get("bills")); });
+    byID("refresh-bills").addEventListener("click", () => { void runAction(byID("refresh-bills"), loadBills, "刷新中…"); });
+    bindProductForm("price-form", async () => { const body = { model: byID("price-model").value.trim(), currency: byID("price-currency").value }; for (const key of ["input", "output", "cache_read", "cache_write"]) body[key] = Number(byID("price-" + key.replaceAll("_", "-")).value); await api("/admin/prices", { method: "PUT", body }); await Promise.allSettled([loadPrices(), loadBills()]); showNotice("模型价格已保存。"); });
+    bindProductForm("memory-search-form", loadMemory);
+    for (const id of ["sync-form", "otlp-form", "tools-form"]) byID(id).addEventListener("input", () => { byID(id).dataset.dirty = "true"; });
+    bindProductForm("sync-form", async () => { const body = {}; for (const key of ["backend", "endpoint", "username", "password", "bucket", "region", "access_key", "secret_key", "session_token", "name"]) body[key] = byID("sync-" + key.replaceAll("_", "-")).value; await api("/admin/sync/config", { method: "PUT", body }); delete byID("sync-form").dataset.dirty; byID("sync-status").textContent = "同步设置已加密保存。"; for (const key of ["password", "access-key", "secret-key", "session-token"]) if (byID("sync-" + key).value) byID("sync-" + key).value = "********"; });
+    bindProductForm("sync-action-form", async (event) => { const action = event.submitter?.value || "push"; if (action === "pull" && !window.confirm("Pull 会用云端归档还原网关配置。已备份并继续？")) return; const passphrase = byID("sync-passphrase").value; try { await api("/admin/sync/" + action, { method: "POST", body: { passphrase } }); byID("sync-status").textContent = action === "pull" ? "云端配置已还原。" : "加密归档已上传。"; } finally { byID("sync-passphrase").value = ""; } });
+    bindProductForm("otlp-form", async () => { await api("/admin/otlp", { method: "PUT", body: { enabled: byID("otlp-enabled").checked, endpoint: byID("otlp-endpoint").value, timeout_ms: 3000 } }); delete byID("otlp-form").dataset.dirty; byID("platform-status").textContent = "遥测设置已保存。"; });
+    bindProductForm("tools-form", async () => { const sources = JSON.parse(byID("tools-sources").value); if (!Array.isArray(sources)) throw new Error("搜索来源必须是 JSON 数组。"); await api("/admin/tools/config", { method: "PUT", body: { sources } }); delete byID("tools-form").dataset.dirty; await productRead("tools", "/admin/tools/config", (v) => { byID("tools-sources").value = JSON.stringify(v.sources || [], null, 2); }); showNotice("搜索工具来源已保存。"); });
+  }
+
   function init() {
     cacheElements();
     bindEvents();
+    bindProduct();
     void boot();
   }
 
@@ -623,8 +750,12 @@
     navigateTo(view || "overview", false);
   }
 
-  function navigateTo(view, updateHash = true) {
+  function navigateTo(view, updateHash = true, covered = false) {
     const resolved = pageMeta[view] ? view : "overview";
+    if (!covered && app.currentView !== resolved && window.ZamapTransition) {
+      void window.ZamapTransition(() => navigateTo(resolved, updateHash, true));
+      return;
+    }
     const meta = pageMeta[resolved];
     const changed = app.currentView !== resolved;
     const main = document.getElementById("main");
@@ -659,15 +790,16 @@
     }
     ui.pageTitle.textContent = meta.title;
     ui.pageEyebrow.textContent = meta.eyebrow;
-    document.title = `${meta.title} · AgentMesh`;
+    document.title = `${meta.title} · Zamap`;
     if (updateHash && window.location.hash !== `#${resolved}`) {
-      window.history.replaceState(null, "", `#${resolved}`);
+      window.history.pushState(null, "", `#${resolved}`);
     }
     if (changed) {
       main.scrollTop = app.scrollPositions.get(resolved) || 0;
       if (document.activeElement?.closest(".app-section")?.hidden) main.focus({ preventScroll: true });
     }
     document.dispatchEvent(new CustomEvent("agentmesh:view", { detail: { view: resolved } }));
+    void loadProductView(resolved);
   }
 
   function markShellStatus(label, ready, hint = label) {
@@ -945,6 +1077,7 @@
     try {
       const payload = await request("/admin/agents");
       app.agents = extractList(payload, ["data", "agents"]);
+        app.agentDrift = payload.drift || {};
       app.agentModels = Array.isArray(payload.models) ? payload.models : [];
       app.agentDefaultBase = payload.default_base_url || "";
       document.dispatchEvent(new CustomEvent("agentmesh:connection", { detail: { baseURL: app.agentDefaultBase } }));
@@ -969,7 +1102,9 @@
       return;
     }
     const fragment = document.createDocumentFragment();
-    for (const agent of app.agents) {
+      for (const agent of app.agents.filter((agent) =>
+        (document.getElementById("agent-scope").value === "all" || agent.exists) &&
+        [agent.id, agent.name, agent.protocol].join(" ").toLowerCase().includes(document.getElementById("agent-search").value.toLowerCase()))) {
       const row = document.createElement("tr");
 
       const nameCell = document.createElement("td");
@@ -988,6 +1123,9 @@
       const statuses = document.createElement("div");
       statuses.className = "badge-stack";
       statuses.append(agent.exists ? badge("已配置") : badge("未配置", true));
+        const drift = app.agentDrift?.[agent.id];
+        if (drift?.drifted || drift?.modified_externally) statuses.append(badge("Drift · 外部修改", true));
+        else if (drift?.connected) statuses.append(badge("已连接"));
       if (agent.error) {
         statuses.append(badge(agent.error, true));
       }
@@ -1034,6 +1172,17 @@
         configure.title = "协议尚未实现，只能读取现状";
       }
       actions.append(configure);
+        if (drift?.connected) {
+          const disconnect = rowButton("Disconnect 还原", "button-danger");
+          disconnect.addEventListener("click", () => {
+            if (!window.confirm(`还原 ${agent.name || agent.id} 连接前的配置？当前配置将被备份替换。`)) return;
+            void runAction(disconnect, async () => {
+              await api(`/admin/agents/${encodeURIComponent(agent.id)}/disconnect`, { method: "POST", body: { confirm: true } });
+              await loadAgents({ throwOnError: true }); showNotice("Agent 已还原。");
+            }, "还原中…");
+          });
+          actions.append(disconnect);
+        }
       actionsCell.append(actions);
 
       row.append(nameCell, statusCell, modelCell, pathCell, supportCell, actionsCell);
@@ -1441,7 +1590,7 @@
 
   function renderLibrary() {
     const payload = isObject(app.library) ? app.library : {};
-    const assets = Array.isArray(payload.assets) ? payload.assets : [];
+    const assets = (Array.isArray(payload.assets) ? payload.assets : []).filter((asset) => asset.kind === document.getElementById("library-kind").value);
     const bindings = Array.isArray(payload.bindings) ? payload.bindings : [];
     const targets = Array.isArray(payload.targets) ? payload.targets : [];
     app.libraryTargets = targets;
@@ -1533,6 +1682,7 @@
       const actionWrap = document.createElement("div");
       actionWrap.className = "table-actions";
       for (const [action, label, style] of [
+        ["edit", "编辑", "button-quiet"],
         ["preview", "预览", "button-quiet"],
         ["apply", "应用", ""],
         ["rollback", "回滚", "button-quiet"],
@@ -1588,16 +1738,18 @@
     await runAction(
       ui.libraryCreate,
       async () => {
-        await api("/admin/library", {
-          method: "POST",
+        await api(libraryEditID ? `/admin/library/${encodeURIComponent(libraryEditID)}` : "/admin/library", {
+          method: libraryEditID ? "PATCH" : "POST",
           body: {
-            kind: "instruction",
+            kind: document.getElementById("library-kind").value,
             name: ui.libraryName.value.trim(),
             description: ui.libraryDescription.value.trim(),
             content: ui.libraryContent.value,
           },
         });
-        ui.libraryForm.reset();
+        const kind = document.getElementById("library-kind").value;
+        ui.libraryForm.reset(); libraryEditID = "";
+        document.getElementById("library-kind").value = kind;
         await loadLibrary({ throwOnError: true });
         showNotice("指令资产已保存。");
       },
@@ -2774,8 +2926,7 @@
       return;
     }
 
-    const models = app.models
-      .map(modelView)
+    const models = [...app.models.map(modelView), ...app.routingGroups.map((g) => ({ id: "group/" + g.name, publicId: "group/" + g.name, enabled: g.enabled, provider: "路由组" }))]
       .sort((left, right) => left.publicId.localeCompare(right.publicId));
     const fragment = document.createDocumentFragment();
 
@@ -2897,13 +3048,16 @@
     const body = {
       name,
       description,
+        strategy: document.getElementById("routing-strategy").value,
+        affinity_mode: document.getElementById("routing-affinity").value,
       enabled: ui.routingGroupEnabled.value === "true",
       members,
     };
 
     setButtonBusy(ui.routingGroupSubmit, true, "创建中…");
     try {
-      await api("/admin/routing-groups", { method: "POST", body });
+        await api(routingEditName ? `/admin/routing-groups/${encodeURIComponent(routingEditName)}` : "/admin/routing-groups", { method: routingEditName ? "PATCH" : "POST", body });
+        routingEditName = ""; ui.routingGroupName.readOnly = false;
       ui.routingGroupForm.reset();
       ui.routingGroupEnabled.value = "true";
       renderRoutingModelPicker();
@@ -3002,7 +3156,7 @@
 
       const descriptionCell = document.createElement("td");
       descriptionCell.className = "group-description";
-      descriptionCell.textContent = group.description || "—";
+      descriptionCell.textContent = `${group.description || "—"} · ${group.strategy} / ${group.affinityMode}`;
 
       const statusCell = document.createElement("td");
       statusCell.append(
@@ -3052,7 +3206,9 @@
         }, "删除中…");
       });
 
-      actions.append(toggleButton, deleteButton);
+      const edit = rowButton("编辑", "button-quiet");
+      edit.addEventListener("click", () => editRoutingGroup(group));
+      actions.append(edit, toggleButton, deleteButton);
       actionsCell.append(actions);
       row.append(
         nameCell,
@@ -3102,6 +3258,8 @@
     const members = Array.isArray(raw.members) ? raw.members : [];
     return {
       name: firstText(raw.name, "未命名路由组"),
+        strategy: firstText(raw.strategy, "smart"),
+        affinityMode: firstText(raw.affinity_mode, "auto"),
       description: firstText(raw.description),
       enabled: readBoolean(raw.enabled) === true,
       members: members.map((value) => {
@@ -3120,6 +3278,8 @@
     return {
       name: group.name,
       description: group.description,
+        strategy: group.strategy,
+        affinity_mode: group.affinityMode,
       enabled,
       members: group.members.map((member) => ({
         model_id: member.modelID,

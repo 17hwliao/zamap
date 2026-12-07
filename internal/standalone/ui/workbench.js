@@ -119,16 +119,45 @@
     animations.add(animation);
     void animation.finished.catch(() => {}).finally(() => animations.delete(animation));
   }
-  on(document, "agentmesh:view", (event) => {
-    const view = event.detail.view;
-    if (currentView === view) return;
-    const previous = currentView;
-    currentView = view; cancelAnimations();
+  const veil = get("pixel-transition");
+  veil.hidden = true;
+  const pixels = Array.from({ length: 160 }, () => { const cell = document.createElement("span"); veil.append(cell); return cell; });
+  let transitionBusy = false, nextSwap = null;
+  window.ZamapTransition = async (swap) => {
+    if (transitionBusy) { nextSwap = swap; return; }
     if (drawerOpen) closeDrawer(false);
-    if (!prefs.motion || reduced.matches || !previous) return;
-    const section = document.querySelector('.app-section[data-view="' + view + '"]');
-    animate(get("pixel-transition"), [{ opacity: 0 }, { opacity: 0.9, offset: 0.2 }, { opacity: 0 }], { duration: 280, easing: "steps(6, end)" });
-    animate(section, [{ opacity: 0.4, transform: "translateY(8px)" }, { opacity: 1, transform: "translateY(0)" }], { duration: 320, easing: "cubic-bezier(.2,.8,.2,1)" });
+    if (!prefs.motion || reduced.matches || !currentView) { swap(); get("main").focus({ preventScroll: true }); return; }
+    transitionBusy = true;
+    const shell = document.querySelector(".app-shell"), inert = shell.inert;
+    const overflow = document.body.style.overflow;
+    shell.inert = true; document.body.style.overflow = "hidden";
+    veil.hidden = false; veil.dataset.phase = "cover";
+    const phase = async (cover) => {
+      const running = pixels.map((cell, i) => {
+        const animation = cell.animate(cover ? [{ transform: "scale(0)" }, { transform: "scale(1)" }] : [{ transform: "scale(1)" }, { transform: "scale(0)" }], { duration: 170, delay: (cover ? i % 16 : 15 - i % 16) * 4, easing: "steps(4, end)", fill: "forwards" });
+        animations.add(animation); return animation;
+      });
+      await Promise.allSettled(running.map((a) => a.finished));
+      for (const a of running) animations.delete(a);
+      return running;
+    };
+    let covered = [], revealed = [];
+    try {
+      covered = await phase(true); veil.dataset.phase = "swap";
+      swap(); veil.dataset.phase = "reveal";
+      revealed = await phase(false);
+    } finally {
+      for (const a of [...covered, ...revealed]) a.cancel();
+      veil.hidden = true; delete veil.dataset.phase; shell.inert = inert;
+      document.body.style.overflow = overflow; transitionBusy = false;
+      get("main").focus({ preventScroll: true });
+      const pending = nextSwap; nextSwap = null;
+      if (pending) void window.ZamapTransition(pending);
+    }
+  };
+  on(document, "agentmesh:view", (event) => {
+    currentView = event.detail.view;
+    if (drawerOpen) closeDrawer(false);
   });
 
   const workspace = document.querySelector(".app-workspace"), sidebar = get("app-sidebar");

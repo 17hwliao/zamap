@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { createServer } from "node:http";
+import { readFile, readdir, mkdir, writeFile } from "node:fs/promises";
+import { homedir } from "node:os";
 
 export async function verifyWorkbench(browser, origin) {
   const endpoint = new URL(origin);
@@ -11,8 +14,11 @@ export async function verifyWorkbench(browser, origin) {
   const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
   const page = await context.newPage();
   const uncaught = [];
+  const geometryEvidence = [], evidenceDir = process.env.ZAMAP_UI_EVIDENCE_DIR;
+  if (evidenceDir) await mkdir(evidenceDir, { recursive: true });
   page.on("pageerror", (error) => uncaught.push(error.message));
   let readsFail = false, readsInvalid = false, posts = 0, sessionRequests = 0, agentsFixture = false;
+  const productWrites = [];
   const models = ["small", "vision"].map((id) => ({ id, provider_id: "p", public_id: "fixture/" + id, upstream_model: id, enabled: true, vision: id === "vision" }));
   const providers = [{ id: "p", slug: "fixture", name: "UI Fixture", base_url: "http://127.0.0.1:9/v1", enabled: true, auth_type: "none" }];
   const agents = [
@@ -31,12 +37,32 @@ export async function verifyWorkbench(browser, origin) {
     "/admin/middleware": { settings: { enabled: false, model_mappings: {}, system_prompt: "" } },
     "/admin/agents": { data: [], models: [], default_base_url: "http://127.0.0.1:19080" },
     "/admin/sessions": { sessions: [], sources: [] },
-    "/admin/library": { assets: [], targets: [], bindings: [] }
+    "/admin/library": { assets: [], targets: [], bindings: [] },
+    "/admin/profiles": { data: [] },
+    "/admin/presets": { data: [{ slug: "deepseek", name: "DeepSeek", kind: "openai_compatible", auth_type: "bearer", base_url: "https://api.deepseek.com/v1", category: "vendor" }] },
+    "/admin/bills": { data: [{ model: "fixture/small", requests: 4, usd: 1, cny: 7.2, unpriced_requests: 2 }] },
+    "/admin/prices": { data: [] },
+    "/admin/memory": [],
+    "/admin/sync/config": {},
+    "/admin/otlp": { enabled: false },
+    "/admin/tools/config": { sources: [] }
   };
   await page.route("**/admin/**", async (route) => {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (["/admin/", "/admin/index.html", "/admin/style.css", "/admin/workbench.js", "/admin/app.js", "/admin/icon.svg", "/admin/manifest.webmanifest"].includes(path)) return route.continue();
+    const method = route.request().method();
+    if (["POST", "PUT", "PATCH", "DELETE"].includes(method) && path !== "/admin/session" && path !== "/admin/providers") {
+      const body = route.request().postDataJSON() || {};
+      productWrites.push({ path, method, body, csrf: route.request().headers()["x-csrf-token"] });
+      if (path === "/admin/profiles" && method === "POST") fixtures[path].data = [{ name: body.name, agents: { codex: { model: "fixture/small" } } }];
+      if (path.startsWith("/admin/profiles/") && method === "DELETE") fixtures["/admin/profiles"].data = [];
+      if (path === "/admin/presets/import-link" && !body.confirm) return route.fulfill({ json: { preview: { slug: "import-fixture", name: "Import fixture", kind: "openai_compatible", base_url: "https://example.invalid/v1", api_key: "never-display-this-key" } } });
+      if (path === "/admin/library" && method === "POST") fixtures[path].assets.push({ ...body, id: body.kind, enabled: true });
+      if (path === "/admin/routing-groups" && method === "POST") fixtures[path].routing_groups = [body];
+      if (path === "/admin/prices" && method === "PUT") fixtures[path].data = [body];
+      return route.fulfill({ json: { saved: true, synced: true } });
+    }
     if (path === "/admin/providers" && route.request().method() === "POST") {
       posts++;
       await new Promise((done) => setTimeout(done, 180));
@@ -44,7 +70,7 @@ export async function verifyWorkbench(browser, origin) {
     }
     if (path === "/admin/providers" && readsFail) return route.fulfill({ status: 503, json: { error: { code: "fixture_unavailable" } } });
     if (path === "/admin/providers" && readsInvalid) return route.fulfill({ status: 200, contentType: "text/html", body: "<h1>Not JSON</h1>" });
-    if (path === "/admin/agents" && agentsFixture) return route.fulfill({ json: { data: agents, models: ["fixture/small", "fixture/vision"], default_base_url: "http://127.0.0.1:19080" } });
+    if (path === "/admin/agents" && agentsFixture) return route.fulfill({ json: { data: [...agents, { id: "missing-agent", name: "Undetected", exists: false }], drift: { codex: { connected: true, drifted: true } }, models: ["fixture/small", "fixture/vision"], default_base_url: "http://127.0.0.1:19080" } });
     if (path === "/admin/agents/codex/backups") {
       await new Promise((done) => setTimeout(done, 350));
       return route.fulfill({ json: { data: [{ id: "backup-codex-old", existed: true }] } });
@@ -86,7 +112,10 @@ export async function verifyWorkbench(browser, origin) {
       }
     };
   });
-  const nav = (view) => page.locator('#app-nav button[data-view="' + view + '"]').click();
+  const nav = async (view) => {
+    await page.locator('#app-nav button[data-view="' + view + '"]').click();
+    await page.waitForFunction((view) => document.querySelector('.app-section[data-view="' + view + '"]').hidden === false && document.querySelector("#pixel-transition").hidden, view);
+  };
   const soundCount = () => page.evaluate(() => window.__soundProbe.starts);
   try {
     await page.goto(new URL("/admin/", endpoint).href);
@@ -96,7 +125,13 @@ export async function verifyWorkbench(browser, origin) {
     assert.equal(await page.locator("#stat-models-hint").innerText(), "启用 2");
     const views = await page.locator("#app-nav button").evaluateAll((nodes) => nodes.map((node) => node.dataset.view));
     assert.equal(views.length, 12);
-    for (const width of [1440, 1024, 768, 390]) {
+    await page.locator('#app-nav button[data-view="agents"]').click();
+    await page.waitForFunction(() => document.querySelector("#pixel-transition").dataset.phase === "cover");
+    assert.equal(await page.locator('.app-section[data-view="overview"]').evaluate((node) => node.hidden), false, "old view must remain until the grid covers it");
+    await page.waitForFunction(() => document.querySelector("#pixel-transition").hidden);
+    assert.equal(await page.evaluate(() => document.querySelector("#main") === document.activeElement), true);
+    await nav("overview");
+    for (const width of [1440, 1024, 768, 430, 390, 360, 320]) {
       await page.setViewportSize({ width, height: 900 });
       for (const view of views) {
         if (width <= 720) await page.locator("#menu-toggle").click();
@@ -104,11 +139,17 @@ export async function verifyWorkbench(browser, origin) {
         const layout = await page.evaluate(() => ({
           visible: [...document.querySelectorAll(".app-section")].filter((node) => !node.hidden).map((node) => node.dataset.view),
           overflow: document.querySelector("#main").scrollWidth > document.querySelector("#main").clientWidth + 1,
-          locked: document.querySelector(".app-workspace").inert
+          locked: document.querySelector(".app-workspace").inert,
+          viewport: [innerWidth, innerHeight],
+          main: document.querySelector("#main").getBoundingClientRect().toJSON(),
+          controls: [...document.querySelectorAll(".product-panel button")].filter((node) => node.getClientRects().length).map((node) => ({ text: node.textContent, ...node.getBoundingClientRect().toJSON() }))
         }));
         assert.deepEqual(layout.visible, [view]);
         assert.equal(layout.overflow, false, width + " " + view);
         assert.equal(layout.locked, false);
+        geometryEvidence.push({ width, view, ...layout });
+        if (width <= 430) for (const control of layout.controls) { assert(control.width >= 44 && control.height >= 44, control.text + " touch target"); assert(control.left >= -1 && control.right <= width + 1, control.text + " must fit viewport"); }
+        if (evidenceDir && [1440, 320].includes(width) && ["agents", "providers", "usage", "host"].includes(view)) await page.screenshot({ path: resolve(evidenceDir, `${view}-${width}.png`) });
       }
     }
     await page.locator("#menu-toggle").click();
@@ -173,6 +214,87 @@ export async function verifyWorkbench(browser, origin) {
     await nav("providers");
     assert.equal(await page.locator("#provider-name").inputValue(), "Keep my draft");
 
+    // New product surfaces must actually call the protected admin endpoints.
+    page.on("dialog", (dialog) => dialog.accept());
+    await nav("agents");
+    assert(await page.locator("#agents-body").getByText("Drift · 外部修改").isVisible());
+    assert.equal(await page.locator("#agents-body tr").count(), 2);
+    await page.locator("#agent-scope").selectOption("all");
+    assert.equal(await page.locator("#agents-body tr").count(), 3);
+    await page.locator("#agent-search").fill("codex");
+    assert.equal(await page.locator("#agents-body tr").count(), 1);
+    await page.locator("#agents-body").getByText("Disconnect 还原", { exact: true }).click();
+    await page.locator("#profile-name").fill("work");
+    await page.locator("#profile-form button").click();
+    await page.locator("#profiles-list").getByText("切换方案", { exact: true }).click();
+    await page.locator("#profiles-list").getByText("删除方案", { exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("#profiles-list").textContent.includes("暂无记录"));
+    await nav("providers");
+    await page.locator("#provider-preset").selectOption("deepseek");
+    assert.equal(await page.locator("#provider-slug").inputValue(), "deepseek");
+    assert.equal(await page.locator("#provider-kind").inputValue(), "openai_compatible");
+    await page.locator("#import-link").fill("zamap://import?slug=fixture&base_url=https://example.invalid/v1");
+    await page.locator("#import-link-form button[type=submit]").click();
+    await page.waitForFunction(() => !document.querySelector("#import-link-confirm").disabled);
+    assert(!(await page.locator("#import-link-preview").innerText()).includes("never-display-this-key"));
+    await page.locator("#import-link-confirm").click();
+    await page.waitForFunction(() => document.querySelector("#import-link-confirm").disabled);
+    await nav("library");
+    for (const kind of ["instruction", "mcp_server", "skill", "subagent"]) {
+      await page.locator("#library-kind").selectOption(kind);
+      await page.locator("#library-name").fill(kind + "-fixture");
+      await page.locator("#library-content").fill(kind === "mcp_server" ? '{"command":"fixture"}' : "Fixture content");
+      await page.locator("#library-create").click();
+      await page.waitForFunction(() => !document.querySelector("#library-create").disabled);
+      assert((await page.locator("#library-body").innerText()).includes(kind + "-fixture"));
+    }
+    await nav("routing");
+    await page.locator("#routing-group-name").fill("product-fixture");
+    await page.locator("#routing-strategy").selectOption("pace");
+    await page.locator("#routing-affinity").selectOption("strict");
+    await page.locator(".routing-member-select").first().check();
+    await page.locator("#routing-group-submit").click();
+    await page.waitForFunction(() => document.querySelector("#routing-groups-body").textContent.includes("product-fixture"));
+    await page.locator("#routing-groups-body").getByText("编辑", { exact: true }).click();
+    assert.equal(await page.locator("#routing-strategy").inputValue(), "pace");
+    assert.equal(await page.locator("#routing-affinity").inputValue(), "strict");
+    await page.locator("#routing-strategy").selectOption("rotate");
+    await page.locator("#routing-group-submit").click();
+    await nav("usage");
+    await page.locator("#bill-currency").selectOption("CNY");
+    assert((await page.locator("#bills-status").innerText()).includes("7.200000 CNY"));
+    await page.locator("#price-form").locator("..").locator("summary").click();
+    await page.locator("#price-model").fill("custom/model");
+    await page.locator("#price-input").fill("1.25");
+    await page.locator("#price-output").fill("5");
+    await page.locator("#price-form button").click();
+    await page.waitForFunction(() => document.querySelector("#prices-list").textContent.includes("custom/model"));
+    await nav("host");
+    assert((await page.locator("#mcp-address").innerText()).endsWith("19080/mcp"));
+    await page.locator("#memory-query").fill("fixture");
+    await page.locator("#memory-search-form button").click();
+    await page.locator("#sync-form").locator("..").locator("summary").click();
+    await page.locator("#sync-endpoint").fill("https://storage.example.invalid/zamap");
+    await page.locator("#sync-username").fill("fixture");
+    await page.locator("#sync-password").fill("fixture-password");
+    await page.locator("#sync-form button").click();
+    await page.waitForFunction(() => document.querySelector("#sync-status").textContent.includes("加密保存"));
+    await page.locator("#sync-passphrase").fill("fixture-archive-password");
+    await page.locator('#sync-action-form button[value="push"]').click();
+    await page.waitForFunction(() => document.querySelector("#sync-passphrase").value === "");
+    await page.locator("#sync-passphrase").fill("fixture-archive-password");
+    await page.locator('#sync-action-form button[value="pull"]').click();
+    await page.waitForFunction(() => document.querySelector("#sync-passphrase").value === "");
+    await page.locator("#otlp-enabled").check();
+    await page.locator("#otlp-endpoint").fill("http://127.0.0.1:4318");
+    await page.locator("#otlp-form button").click();
+    await page.waitForFunction(() => document.querySelector("#platform-status").textContent.includes("已保存"));
+    const pathsWritten = new Set(productWrites.map((w) => w.path));
+    for (const path of ["/admin/agents/codex/disconnect", "/admin/profiles", "/admin/profiles/work/apply", "/admin/profiles/work", "/admin/presets/import-link", "/admin/library", "/admin/routing-groups", "/admin/routing-groups/product-fixture", "/admin/prices", "/admin/sync/config", "/admin/sync/push", "/admin/sync/pull", "/admin/otlp"]) assert(pathsWritten.has(path), path + " must be wired");
+    assert(productWrites.every((w) => w.csrf === "csrf_ui_fixture"));
+    assert.deepEqual(productWrites.filter((w) => w.path === "/admin/library").map((w) => w.body.kind), ["instruction", "mcp_server", "skill", "subagent"]);
+    await nav("providers");
+
     await page.locator("#open-preferences").click();
     await page.locator("#sound-volume").fill("25");
     await page.waitForTimeout(100);
@@ -207,14 +329,38 @@ export async function verifyWorkbench(browser, origin) {
     assert.equal(await page.evaluate(() => document.getAnimations().length), 0);
     assert.equal(await page.evaluate(() => document.documentElement.dataset.motion), "off");
     assert.deepEqual(uncaught, []);
-    return { views: views.length, viewportChecks: views.length * 4, drafts: true, duplicateWriteBlocked: true, refreshRecovery: true, latestQuery: true, agentBackupRace: true, soundEnvelope: true, hoverDeduplicated: true, keyboardSound: true, muteAndPersistence: true, reducedMotion: true, uncaughtErrors: 0 };
+    if (evidenceDir) await writeFile(resolve(evidenceDir, "geometry.json"), JSON.stringify(geometryEvidence, null, 2));
+    return { views: views.length, viewportChecks: views.length * 7, productWrites: productWrites.length, productEndpoints: pathsWritten.size, allWritesCSRFProtected: true, libraryKinds: 4, drafts: true, duplicateWriteBlocked: true, refreshRecovery: true, latestQuery: true, agentBackupRace: true, soundEnvelope: true, hoverDeduplicated: true, keyboardSound: true, muteAndPersistence: true, reducedMotion: true, uncaughtErrors: 0 };
   } finally { await context.close(); }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const require = createRequire(resolve(process.argv[3] || process.cwd(), "package.json"));
-  const { chromium } = require("playwright");
-  const browser = await chromium.launch();
-  try { console.log(JSON.stringify(await verifyWorkbench(browser, process.argv[2]), null, 2)); }
-  finally { await browser.close(); }
+  const candidates = [process.argv[3], process.env.PLAYWRIGHT_MODULE_DIR, process.cwd(), resolve(process.cwd(), "web")].filter(Boolean);
+  const cache = process.env.LOCALAPPDATA ? resolve(process.env.LOCALAPPDATA, "npm-cache/_npx") : resolve(homedir(), ".npm/_npx");
+  try { for (const name of await readdir(cache)) candidates.push(resolve(cache, name)); } catch { /* Optional existing tool cache. */ }
+  let chromium;
+  for (const path of candidates) { try { ({ chromium } = createRequire(resolve(path, "package.json"))("playwright")); break; } catch { /* Try the next installed test tool. */ } }
+  if (!chromium) throw new Error("Playwright test tool missing: set PLAYWRIGHT_MODULE_DIR to its installation directory. No runtime dependency is required.");
+  let server, browser;
+  try {
+    let origin = process.argv[2];
+    if (!origin) {
+      const root = resolve("internal/standalone/ui");
+      server = createServer(async (req, res) => {
+        const path = new URL(req.url, "http://127.0.0.1").pathname;
+        const name = path === "/admin/" ? "index.html" : path.slice("/admin/".length);
+        if (!path.startsWith("/admin/") || !/^[a-zA-Z0-9.-]+$/.test(name)) { res.writeHead(404).end(); return; }
+        try {
+          const body = await readFile(resolve(root, name));
+          res.setHeader("Content-Type", name.endsWith(".js") ? "text/javascript" : name.endsWith(".css") ? "text/css" : name.endsWith(".svg") ? "image/svg+xml" : "text/html; charset=utf-8");
+          res.setHeader("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'");
+          res.end(body);
+        } catch { res.writeHead(404).end(); }
+      });
+      await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      origin = "http://127.0.0.1:" + server.address().port;
+    }
+    browser = await chromium.launch(process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH } : {});
+    console.log(JSON.stringify(await verifyWorkbench(browser, origin), null, 2));
+  } finally { if (browser) await browser.close(); if (server) { server.closeAllConnections(); await new Promise((done) => server.close(done)); } }
 }
