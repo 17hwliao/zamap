@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"agentmesh/internal/identity"
 	"agentmesh/internal/privacy"
@@ -19,7 +21,90 @@ import (
 const (
 	privacyRequestBodyLimit = provider.MaxAgentBodyBytes
 	privacyTestTextLimit    = 64 << 10
+	privacyRecordCapacity   = 100
+	privacyPreviewMaxBytes  = 512
 )
+
+// PrivacyRecord holds an in-memory, redacted upstream preview of a masked request.
+// It is never persisted to disk and never stores original plaintext.
+type PrivacyRecord struct {
+	Timestamp     time.Time `json:"timestamp"`
+	KeyID         string    `json:"key_id"`
+	Agent         string    `json:"agent"`
+	Action        string    `json:"action"`
+	Categories    []string  `json:"categories"`
+	Count         int       `json:"count"`
+	MaskedPreview string    `json:"masked_preview"`
+}
+
+type privacyRecordRing struct {
+	mu      sync.RWMutex
+	entries [privacyRecordCapacity]PrivacyRecord
+	next    int
+	count   int
+}
+
+func (r *privacyRecordRing) Add(rec PrivacyRecord) {
+	if r == nil {
+		return
+	}
+	if rec.Timestamp.IsZero() {
+		rec.Timestamp = time.Now().UTC()
+	}
+	r.mu.Lock()
+	r.entries[r.next] = rec
+	r.next = (r.next + 1) % privacyRecordCapacity
+	if r.count < privacyRecordCapacity {
+		r.count++
+	}
+	r.mu.Unlock()
+}
+
+func (r *privacyRecordRing) List(limit int) []PrivacyRecord {
+	if r == nil {
+		return []PrivacyRecord{}
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.count == 0 {
+		return []PrivacyRecord{}
+	}
+	if limit <= 0 || limit > r.count {
+		limit = r.count
+	}
+	out := make([]PrivacyRecord, 0, limit)
+	for i := 0; i < limit; i++ {
+		idx := (r.next - 1 - i + privacyRecordCapacity) % privacyRecordCapacity
+		out = append(out, r.entries[idx])
+	}
+	return out
+}
+
+func (m *Manager) RecordPrivacyRecord(rec PrivacyRecord) {
+	if m == nil {
+		return
+	}
+	m.privRec.Add(rec)
+}
+
+func (m *Manager) PrivacyRecords(limit int) []PrivacyRecord {
+	if m == nil {
+		return []PrivacyRecord{}
+	}
+	return m.privRec.List(limit)
+}
+
+func buildMaskedPreview(maskedDoc any) string {
+	encoded, err := json.Marshal(maskedDoc)
+	if err != nil {
+		return ""
+	}
+	safe := previewMarkerText(string(encoded))
+	if len(safe) > privacyPreviewMaxBytes {
+		safe = safe[:privacyPreviewMaxBytes]
+	}
+	return safe
+}
 
 var privacyTextFields = map[string]bool{
 	"content":      true,
@@ -106,19 +191,36 @@ func (a *App) privacyGuard(next http.Handler) http.Handler {
 		}
 
 		categories := sortedPrivacyCategories(count.Categories)
+		agent := strings.TrimSpace(r.Header.Get("X-Zamap-Agent"))
+		if agent == "" {
+			agent = strings.TrimSpace(r.Header.Get("User-Agent"))
+		}
+		maskedPreview := buildMaskedPreview(document)
 		if action == PrivacyActionBlock {
 			_ = a.manager.RecordPrivacyEvent(r.Context(), keyID, PrivacyActionBlock, categories, count.Total)
+			a.manager.RecordPrivacyRecord(PrivacyRecord{
+				KeyID: keyID, Agent: agent, Action: PrivacyActionBlock,
+				Categories: categories, Count: count.Total, MaskedPreview: maskedPreview,
+			})
 			writePrivacyBlocked(w, categories, count.Total)
 			return
 		}
 		if action == PrivacyActionWarn {
 			_ = a.manager.RecordPrivacyEvent(r.Context(), keyID, PrivacyActionWarn, categories, count.Total)
+			a.manager.RecordPrivacyRecord(PrivacyRecord{
+				KeyID: keyID, Agent: agent, Action: PrivacyActionWarn,
+				Categories: categories, Count: count.Total, MaskedPreview: maskedPreview,
+			})
 			restoreBody()
 			w.Header().Set("X-Zamap-Privacy-Warn", strings.Join(categories, ","))
 			next.ServeHTTP(w, r)
 			return
 		}
 		_ = a.manager.RecordPrivacyEvent(r.Context(), keyID, PrivacyActionMask, categories, count.Total)
+		a.manager.RecordPrivacyRecord(PrivacyRecord{
+			KeyID: keyID, Agent: agent, Action: PrivacyActionMask,
+			Categories: categories, Count: count.Total, MaskedPreview: maskedPreview,
+		})
 
 		encoded, err := json.Marshal(document)
 		if err != nil {

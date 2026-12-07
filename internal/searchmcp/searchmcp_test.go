@@ -17,7 +17,10 @@ type resolverFunc func(context.Context, string) ([]net.IPAddr, error)
 
 func (f resolverFunc) LookupIPAddr(c context.Context, s string) ([]net.IPAddr, error) { return f(c, s) }
 func TestSearchProviders(t *testing.T) {
-	for _, kind := range []string{"tavily", "brave", "exa", "firecrawl", "jina", "searxng", "custom"} {
+	if len(SupportedKinds()) != 12 {
+		t.Fatalf("expected 12 supported search kinds, got %d", len(SupportedKinds()))
+	}
+	for _, kind := range SupportedKinds() {
 		t.Run(kind, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if kind == "brave" && r.Header.Get("X-Subscription-Token") != "secret" {
@@ -25,6 +28,9 @@ func TestSearchProviders(t *testing.T) {
 				}
 				if kind == "exa" && r.Header.Get("x-api-key") != "secret" {
 					t.Error("missing exa key")
+				}
+				if kind == "you" && r.Header.Get("X-API-Key") != "secret" {
+					t.Error("missing you key")
 				}
 				if kind == "tavily" {
 					var b map[string]any
@@ -39,6 +45,12 @@ func TestSearchProviders(t *testing.T) {
 					fmt.Fprint(w, `{"web":{"results":`+result+`}}`)
 				case "jina", "firecrawl":
 					fmt.Fprint(w, `{"data":`+result+`}`)
+				case "you":
+					fmt.Fprint(w, `{"hits":[{"title":"one","url":"https://example.com","snippets":["answer"]}]}`)
+				case "deepseek", "yuanbao":
+					fmt.Fprint(w, `{"choices":[{"message":{"content":"answer"}}]}`)
+				case "doubao":
+					fmt.Fprint(w, `{"output":[{"content":[{"text":"answer"}]}]}`)
 				default:
 					fmt.Fprint(w, `{"results":`+result+`}`)
 				}

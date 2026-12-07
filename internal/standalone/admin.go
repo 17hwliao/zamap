@@ -75,7 +75,7 @@ func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.URL.Path == "/admin/memory" || r.URL.Path == "/admin/bills" || r.URL.Path == "/admin/prices" || r.URL.Path == "/admin/otlp" || r.URL.Path == "/admin/tools/config" || strings.HasPrefix(r.URL.Path, "/admin/sync/"):
+	case r.URL.Path == "/admin/memory" || r.URL.Path == "/admin/memory/distill" || r.URL.Path == "/admin/bills" || r.URL.Path == "/admin/prices" || r.URL.Path == "/admin/otlp" || r.URL.Path == "/admin/tools/config" || strings.HasPrefix(r.URL.Path, "/admin/sync/"):
 		s.handlePlatform(w, r)
 		return
 	case r.URL.Path == "/admin/session":
@@ -93,13 +93,24 @@ func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/admin/client-keys" || strings.HasPrefix(r.URL.Path, "/admin/client-keys/"):
 		s.handleClientKeys(w, r)
 		return
+	case r.URL.Path == "/admin/platform/status" || r.URL.Path == "/admin/platform/autostart" ||
+		r.URL.Path == "/admin/platform/keepawake" || r.URL.Path == "/admin/platform/check-update" ||
+		r.URL.Path == "/admin/agents/versions":
+		s.handlePlatformService(w, r)
+		return
+	case r.URL.Path == "/admin/lan/info":
+		s.handleLANInfo(w, r)
+		return
+	case r.URL.Path == "/admin/routing/trace":
+		s.handleRoutingTrace(w, r)
+		return
 	case r.URL.Path == "/admin/routing-groups" || strings.HasPrefix(r.URL.Path, "/admin/routing-groups/"):
 		s.handleRoutingGroups(w, r)
 		return
 	case r.URL.Path == "/admin/usage":
 		s.handleUsage(w, r)
 		return
-	case r.URL.Path == "/admin/privacy" || r.URL.Path == "/admin/privacy/test":
+	case r.URL.Path == "/admin/privacy" || r.URL.Path == "/admin/privacy/test" || r.URL.Path == "/admin/privacy/records":
 		s.handlePrivacy(w, r)
 		return
 	case r.URL.Path == "/admin/middleware":
@@ -707,7 +718,8 @@ func (s *adminService) allowLogin(r *http.Request) bool {
 func safeProvider(p catalog.Provider) map[string]any {
 	return map[string]any{
 		"id": p.ID, "slug": p.Slug, "name": p.Name, "base_url": p.BaseURL, "kind": p.Kind,
-		"auth_type": p.AuthType, "tls_insecure": p.TLSInsecure, "enabled": p.Enabled, "revision": p.Revision,
+		"auth_type": p.AuthType, "proxy_url": MaskProxyURL(p.ProxyURL), "tls_insecure": p.TLSInsecure,
+		"enabled": p.Enabled, "revision": p.Revision,
 		"created_at": p.CreatedAt, "updated_at": p.UpdatedAt,
 	}
 }
@@ -716,6 +728,7 @@ func safeModel(m catalog.Model) map[string]any {
 	return map[string]any{
 		"id": m.ID, "provider_id": m.ProviderID, "upstream_id": m.UpstreamID, "public_id": m.PublicID,
 		"enabled": m.Enabled, "stale": m.Stale, "tools": m.Tools, "vision": m.Vision,
+		"reasoning": m.Reasoning, "context_limit": m.ContextLimit,
 		"max_output_tokens": m.MaxOutputTokens, "source": m.Source,
 		"created_at": m.CreatedAt, "updated_at": m.UpdatedAt,
 	}

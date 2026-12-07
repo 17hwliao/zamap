@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"agentmesh/internal/catalog"
@@ -46,6 +47,19 @@ func (s *adminService) handlePrivacy(w http.ResponseWriter, r *http.Request) {
 				fmt.Sprintf("enabled=%t action=%s categories=%s", settings.Enabled, settings.Action, strings.Join(settings.Categories, ",")),
 			)
 			writeJSON(w, http.StatusOK, map[string]any{"settings": settings})
+		case r.URL.Path == "/admin/privacy/records" && r.Method == http.MethodGet:
+			limit := 50
+			if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+				if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+					limit = parsed
+				}
+			}
+			if limit > privacyRecordCapacity {
+				limit = privacyRecordCapacity
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"records": s.app.manager.PrivacyRecords(limit),
+			})
 		case r.URL.Path == "/admin/privacy/test" && r.Method == http.MethodPost:
 			var input struct {
 				Text string `json:"text"`

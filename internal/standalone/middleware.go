@@ -207,6 +207,7 @@ func (m *Manager) MiddlewareSettings() catalog.MiddlewareSettings {
 func (a *App) middlewareGuard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r = a.withSessionAffinity(r)
+		r = a.withRouteContext(r)
 		settings := a.manager.MiddlewareSettings()
 		if !settings.Enabled || r.Method != http.MethodPost || r.Body == nil {
 			next.ServeHTTP(w, r)

@@ -11,6 +11,8 @@ import (
 )
 
 type sessionContextKey struct{}
+type routeContextKey struct{}
+type promptPreviewContextKey struct{}
 
 // WithSessionID attaches a prompt-cache/session identifier to a request so the
 // standalone resolver can apply session-affinity routing without changing the
@@ -24,13 +26,38 @@ func SessionID(ctx context.Context) string {
 	return value
 }
 
+// WithRouteContext attaches request metadata for rule-based and fit/intent routing.
+func WithRouteContext(ctx context.Context, rc RouteContext) context.Context {
+	return context.WithValue(ctx, routeContextKey{}, rc)
+}
+
+func GetRouteContext(ctx context.Context) RouteContext {
+	value, _ := ctx.Value(routeContextKey{}).(RouteContext)
+	return value
+}
+
+// WithPromptPreview attaches a short user prompt preview for intent classification.
+func WithPromptPreview(ctx context.Context, preview string) context.Context {
+	return context.WithValue(ctx, promptPreviewContextKey{}, strings.TrimSpace(preview))
+}
+
+func PromptPreview(ctx context.Context) string {
+	value, _ := ctx.Value(promptPreviewContextKey{}).(string)
+	return value
+}
+
 const (
-	ModeOrder  = "order"
-	ModeRotate = "rotate"
-	ModeUsage  = "usage"
-	ModeWeight = "weight"
-	ModeSmart  = "smart"
-	ModePace   = "pace"
+	ModeOrder    = "order"
+	ModeRotate   = "rotate"
+	ModeUsage    = "usage"
+	ModeWeight   = "weight"
+	ModeSmart    = "smart"
+	ModePace     = "pace"
+	ModeFree     = "free"
+	ModeFast     = "fast"
+	ModeCheap    = "cheap"
+	ModeExpiring = "expiring"
+	ModeFit      = "fit"
 
 	AffinityAuto    = "auto"
 	AffinitySession = "session"
@@ -47,9 +74,14 @@ type Candidate struct {
 	Priority       int
 	Weight         int
 	UsageCount     int64
-	QuotaRemaining float64   // 0..1 fraction remaining (for smart/pace)
-	QuotaResetAt   time.Time // next reset timestamp (for smart/pace)
+	QuotaRemaining float64   // 0..1 fraction remaining (for smart/pace/expiring)
+	QuotaResetAt   time.Time // next reset timestamp (for smart/pace/expiring)
 	CoolingDown    bool
+	InputPrice     float64 // USD per 1M input tokens (<0 means unknown)
+	OutputPrice    float64 // USD per 1M output tokens (<0 means unknown)
+	IsFree         bool    // true if zero-cost or local free tier
+	AvgLatencyMs   int64   // rolling average latency in ms (0 means unknown)
+	ContextWindow  int     // max context tokens (0 means unknown)
 }
 
 // Planner orders candidates using Magpie-compatible routing strategies and
@@ -79,10 +111,17 @@ func NewPlanner(affinityTTL time.Duration) *Planner {
 // Order returns a prioritized candidate plan according to mode and optional
 // session affinity. Cooling-down candidates are pushed to the tail.
 func (p *Planner) Order(mode, affinityMode, sessionID string, candidates []Candidate, now time.Time) []Candidate {
+	ordered, _ := p.OrderWithContext(mode, affinityMode, sessionID, RouteContext{}, candidates, now)
+	return ordered
+}
+
+// OrderWithContext returns a prioritized candidate plan using both strategy and
+// turn context (e.g. EstimatedTokens for fit), along with whether session affinity matched.
+func (p *Planner) OrderWithContext(mode, affinityMode, sessionID string, routeCtx RouteContext, candidates []Candidate, now time.Time) ([]Candidate, bool) {
 	if len(candidates) <= 1 {
 		out := make([]Candidate, len(candidates))
 		copy(out, candidates)
-		return out
+		return out, false
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
@@ -154,6 +193,99 @@ func (p *Planner) Order(mode, affinityMode, sessionID string, candidates []Candi
 				}
 				return list[i].Priority < list[j].Priority
 			})
+		case ModeFree:
+			// Prefer explicitly free or zero-cost candidates first, then cheapest, then priority.
+			sort.SliceStable(list, func(i, j int) bool {
+				fi, fj := isCandidateFree(list[i]), isCandidateFree(list[j])
+				if fi != fj {
+					return fi
+				}
+				ci, iKnown := candidateCost(list[i])
+				cj, jKnown := candidateCost(list[j])
+				if iKnown != jKnown {
+					return iKnown
+				}
+				if iKnown && ci != cj {
+					return ci < cj
+				}
+				return list[i].Priority < list[j].Priority
+			})
+		case ModeFast:
+			// Prefer candidates with lowest measured latency (unknown latency goes after known).
+			sort.SliceStable(list, func(i, j int) bool {
+				iKnown, jKnown := list[i].AvgLatencyMs > 0, list[j].AvgLatencyMs > 0
+				if iKnown != jKnown {
+					return iKnown
+				}
+				if iKnown && list[i].AvgLatencyMs != list[j].AvgLatencyMs {
+					return list[i].AvgLatencyMs < list[j].AvgLatencyMs
+				}
+				return list[i].Priority < list[j].Priority
+			})
+		case ModeCheap:
+			// Prefer lowest combined token price (unknown price goes after known).
+			sort.SliceStable(list, func(i, j int) bool {
+				ci, iKnown := candidateCost(list[i])
+				cj, jKnown := candidateCost(list[j])
+				if iKnown != jKnown {
+					return iKnown
+				}
+				if iKnown && ci != cj {
+					return ci < cj
+				}
+				return list[i].Priority < list[j].Priority
+			})
+		case ModeExpiring:
+			// Prefer candidates with quota remaining whose reset window expires soonest.
+			sort.SliceStable(list, func(i, j int) bool {
+				iActive := list[i].QuotaRemaining > 0 && !list[i].QuotaResetAt.IsZero()
+				jActive := list[j].QuotaRemaining > 0 && !list[j].QuotaResetAt.IsZero()
+				if iActive != jActive {
+					return iActive
+				}
+				if iActive && !list[i].QuotaResetAt.Equal(list[j].QuotaResetAt) {
+					return list[i].QuotaResetAt.Before(list[j].QuotaResetAt)
+				}
+				if !list[i].QuotaResetAt.Equal(list[j].QuotaResetAt) {
+					if list[i].QuotaResetAt.IsZero() {
+						return false
+					}
+					if list[j].QuotaResetAt.IsZero() {
+						return true
+					}
+					return list[i].QuotaResetAt.Before(list[j].QuotaResetAt)
+				}
+				return list[i].Priority < list[j].Priority
+			})
+		case ModeFit:
+			// Prefer candidates whose context window fits EstimatedTokens (tightest fit first),
+			// pushing too-small windows behind sufficient ones.
+			needed := routeCtx.EstimatedTokens
+			sort.SliceStable(list, func(i, j int) bool {
+				wi, wj := list[i].ContextWindow, list[j].ContextWindow
+				if needed > 0 {
+					iFits := wi >= needed
+					jFits := wj >= needed
+					if iFits != jFits {
+						return iFits
+					}
+					if iFits && wi != wj {
+						return wi < wj // smallest sufficient context window first
+					}
+					if !iFits && wi != wj {
+						return wi > wj // largest available fallback
+					}
+				} else if wi != wj {
+					if wi == 0 {
+						return false
+					}
+					if wj == 0 {
+						return true
+					}
+					return wi > wj
+				}
+				return list[i].Priority < list[j].Priority
+			})
 		default: // ModeOrder
 			sort.SliceStable(list, func(i, j int) bool {
 				if list[i].Priority != list[j].Priority {
@@ -169,14 +301,16 @@ func (p *Planner) Order(mode, affinityMode, sessionID string, candidates []Candi
 	ordered := append(active, cooling...)
 
 	// Apply prompt-cache session affinity if enabled.
+	affinityHit := false
 	affMode := strings.ToLower(strings.TrimSpace(affinityMode))
 	if sessionID != "" && affMode != "" && affMode != AffinityOff {
 		if stickyID, ok := p.lookupAffinity(sessionID, now); ok {
 			for idx, c := range ordered {
 				if c.ID == stickyID {
 					if !c.CoolingDown {
+						affinityHit = true
 						if affMode == AffinityStrict {
-							return []Candidate{c}
+							return []Candidate{c}, true
 						}
 						if idx > 0 {
 							reordered := make([]Candidate, 0, len(ordered))
@@ -191,7 +325,35 @@ func (p *Planner) Order(mode, affinityMode, sessionID string, candidates []Candi
 			}
 		}
 	}
-	return ordered
+	return ordered, affinityHit
+}
+
+func isCandidateFree(c Candidate) bool {
+	if c.IsFree {
+		return true
+	}
+	cost, known := candidateCost(c)
+	return known && cost == 0
+}
+
+func candidateCost(c Candidate) (float64, bool) {
+	if c.IsFree {
+		return 0, true
+	}
+	if c.InputPrice < 0 && c.OutputPrice < 0 {
+		return 0, false
+	}
+	if c.InputPrice == 0 && c.OutputPrice == 0 {
+		return 0, false
+	}
+	in, out := c.InputPrice, c.OutputPrice
+	if in < 0 {
+		in = 0
+	}
+	if out < 0 {
+		out = 0
+	}
+	return in + out, true
 }
 
 // RecordAffinity pins sessionID to candidateID for the configured prompt-cache TTL.
@@ -296,6 +458,15 @@ type RouteRule struct {
 
 // EvaluateRules returns the first matching rule's target, or ("", false).
 func EvaluateRules(rules []RouteRule, ctx RouteContext) (string, bool) {
+	rule, ok := EvaluateRulesWithMatch(rules, ctx)
+	if !ok {
+		return "", false
+	}
+	return rule.Target, true
+}
+
+// EvaluateRulesWithMatch returns the first matching rule, or (RouteRule{}, false).
+func EvaluateRulesWithMatch(rules []RouteRule, ctx RouteContext) (RouteRule, bool) {
 	for _, r := range rules {
 		if r.AgentID != "" && !strings.EqualFold(r.AgentID, ctx.AgentID) {
 			continue
@@ -313,8 +484,8 @@ func EvaluateRules(rules []RouteRule, ctx RouteContext) (string, bool) {
 			continue
 		}
 		if strings.TrimSpace(r.Target) != "" {
-			return r.Target, true
+			return r, true
 		}
 	}
-	return "", false
+	return RouteRule{}, false
 }

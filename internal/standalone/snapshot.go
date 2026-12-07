@@ -13,6 +13,7 @@ import (
 
 	"agentmesh/internal/catalog"
 	"agentmesh/internal/otlp"
+	"agentmesh/internal/pricing"
 	"agentmesh/internal/privacy"
 	"agentmesh/internal/provider"
 	"agentmesh/internal/provider/ark"
@@ -71,9 +72,12 @@ type Manager struct {
 	usageMu         sync.Mutex
 	usage           map[string]*keyUsageWindow
 	routeUsage      map[string]int64
+	modelLatency    map[string]latencyStat
 	dailyTokenLimit int
 
 	planner *router.Planner
+	traces  routingTraceRing
+	privRec privacyRecordRing
 
 	cooldownMu sync.RWMutex
 	cooldowns  map[string]time.Time
@@ -94,6 +98,7 @@ func NewManager(store *catalog.Store, keyring *secrets.Keyring) *Manager {
 		keyring:         keyring,
 		usage:           map[string]*keyUsageWindow{},
 		routeUsage:      map[string]int64{},
+		modelLatency:    map[string]latencyStat{},
 		planner:         router.NewPlanner(10 * time.Minute),
 		cooldowns:       map[string]time.Time{},
 		quotaEpochs:     map[string]uint64{},
@@ -463,6 +468,7 @@ type attemptRecorder struct {
 	next     router.Observer
 	provider string
 	usage    *provider.Usage
+	attempts int
 }
 
 func (*attemptRecorder) RouterObserverNonBlocking() {}
@@ -470,6 +476,7 @@ func (*attemptRecorder) RouterObserverNonBlocking() {}
 func (r *attemptRecorder) Observe(event router.AttemptEvent) {
 	if event.Provider != "" {
 		r.provider = event.Provider
+		r.attempts++
 	}
 	if event.Usage != nil {
 		usage := *event.Usage
@@ -480,12 +487,21 @@ func (r *attemptRecorder) Observe(event router.AttemptEvent) {
 	}
 }
 
+type routePlanMeta struct {
+	strategy    string
+	matchedRule string
+	intent      string
+	affinityHit bool
+}
+
 type trackedStreamer struct {
 	inner    router.Streamer
 	recorder *attemptRecorder
 	manager  *Manager
 	keyID    string
 	model    string
+	agent    string
+	plan     routePlanMeta
 	lastErr  *error
 	route    *usageRoute
 }
@@ -520,9 +536,30 @@ func (s *trackedStreamer) Stream(ctx context.Context, request provider.ChatReque
 	if s.route != nil && s.route.model != "" {
 		providerID, model = s.route.providerID, s.route.model
 	}
+	elapsed := time.Since(started)
 	s.manager.recordUsageDetailed(context.Background(), s.keyID, providerID, model, inputTokens, outputTokens, usage.CachedInputTokens, usage.CacheWriteInputTokens, result)
+	if err == nil {
+		s.manager.recordModelLatency(providerID, model, elapsed.Milliseconds())
+	}
+	fallbacks := 0
+	if s.recorder != nil && s.recorder.attempts > 1 {
+		fallbacks = s.recorder.attempts - 1
+	}
+	s.manager.RecordRoutingTrace(RoutingTraceEntry{
+		Timestamp:      started.UTC(),
+		Agent:          s.agent,
+		RequestedModel: s.model,
+		SelectedModel:  model,
+		Strategy:       s.plan.strategy,
+		MatchedRule:    s.plan.matchedRule,
+		Intent:         s.plan.intent,
+		AffinityHit:    s.plan.affinityHit,
+		FallbackCount:  fallbacks,
+		LatencyMs:      elapsed.Milliseconds(),
+		Status:         result,
+	})
 	if exporter := s.manager.exporter.Load(); exporter != nil {
-		exporter.Record(otlp.Event{Model: model, Provider: providerID, Status: result, Started: started, Duration: time.Since(started), Input: int64(inputTokens), Output: int64(outputTokens)})
+		exporter.Record(otlp.Event{Model: model, Provider: providerID, Status: result, Started: started, Duration: elapsed, Input: int64(inputTokens), Output: int64(outputTokens)})
 	}
 	s.manager.Audit(context.Background(), s.keyID, "data_request", s.model, result,
 		fmt.Sprintf("provider=%s input_tokens=%d output_tokens=%d", s.recorder.provider, inputTokens, outputTokens))
@@ -558,7 +595,7 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 	if !modelAllowed(key, model) {
 		return nil, false
 	}
-	models := snapshot.routeModelsPlanned(r.manager, model, router.SessionID(ctx))
+	models, planMeta := snapshot.routeModelsPlannedWithMeta(ctx, r.manager, model, router.SessionID(ctx))
 	if len(models) == 0 {
 		return nil, false
 	}
@@ -580,9 +617,12 @@ func (r *Resolver) StreamerWithObserver(ctx context.Context, tenantID, model str
 		return nil, false
 	}
 	recorder := &attemptRecorder{next: observer}
+	routeCtx := router.GetRouteContext(ctx)
 	return &trackedStreamer{
 		inner: router.NewWithObserver(providers, recorder), recorder: recorder,
 		manager: r.manager, keyID: tenantID, model: model,
+		agent:   routeCtx.AgentID,
+		plan:    planMeta,
 		lastErr: &lastAttemptErr,
 		route:   route,
 	}, true
@@ -664,8 +704,13 @@ func (s *Snapshot) routeModels(model string) []ModelView {
 // Magpie-compatible strategy and session affinity, and returns candidates in
 // the order the fallback router should try them.
 func (s *Snapshot) routeModelsPlanned(m *Manager, model, sessionID string) []ModelView {
+	models, _ := s.routeModelsPlannedWithMeta(context.Background(), m, model, sessionID)
+	return models
+}
+
+func (s *Snapshot) routeModelsPlannedWithMeta(ctx context.Context, m *Manager, model, sessionID string) ([]ModelView, routePlanMeta) {
 	if view, ok := s.Models[model]; ok {
-		return []ModelView{view}
+		return []ModelView{view}, routePlanMeta{strategy: "direct"}
 	}
 	groupName := model
 	group, ok := s.Groups[groupName]
@@ -674,8 +719,69 @@ func (s *Snapshot) routeModelsPlanned(m *Manager, model, sessionID string) []Mod
 		group, ok = s.Groups[groupName]
 	}
 	if !ok {
-		return nil
+		return nil, routePlanMeta{}
 	}
+	routeCtx := router.GetRouteContext(ctx)
+	planMeta := routePlanMeta{strategy: group.Strategy}
+	if strings.TrimSpace(planMeta.strategy) == "" {
+		planMeta.strategy = router.ModeOrder
+	}
+
+	// Evaluate conditional routing rules (including optional intent classification).
+	if len(group.Rules) > 0 {
+		rules := make([]router.RouteRule, 0, len(group.Rules))
+		for _, r := range group.Rules {
+			rules = append(rules, router.RouteRule{
+				Name:      r.Name,
+				AgentID:   r.AgentID,
+				MinTokens: r.MinTokens,
+				HasImages: r.HasImages,
+				Reasoning: r.Reasoning,
+				Intent:    r.Intent,
+				Target:    r.Target,
+			})
+		}
+		if routeCtx.Intent == "" && strings.TrimSpace(group.IntentModel) != "" {
+			intents := router.CollectRuleIntents(rules)
+			if len(intents) > 0 {
+				if preview := router.PromptPreview(ctx); preview != "" {
+					routeCtx.Intent = classifyIntentWithModel(ctx, s, group.IntentModel, intents, preview)
+					planMeta.intent = routeCtx.Intent
+				}
+			}
+		} else {
+			planMeta.intent = routeCtx.Intent
+		}
+		if matched, found := router.EvaluateRulesWithMatch(rules, routeCtx); found {
+			planMeta.matchedRule = matched.Name
+			if planMeta.matchedRule == "" {
+				planMeta.matchedRule = matched.Target
+			}
+			target := strings.TrimSpace(matched.Target)
+			if target != "" && target != groupName && target != "group/"+groupName {
+				if view, exists := s.Models[target]; exists {
+					return []ModelView{view}, planMeta
+				}
+				for _, view := range s.Models {
+					if view.Catalog.ID == target && view.Provider.Adapter != nil {
+						return []ModelView{view}, planMeta
+					}
+				}
+				cleanTarget := strings.TrimPrefix(target, "group/")
+				if _, exists := s.Groups[cleanTarget]; exists {
+					subModels, subMeta := s.routeModelsPlannedWithMeta(ctx, m, cleanTarget, sessionID)
+					if len(subModels) > 0 {
+						subMeta.matchedRule = planMeta.matchedRule
+						if planMeta.intent != "" {
+							subMeta.intent = planMeta.intent
+						}
+						return subModels, subMeta
+					}
+				}
+			}
+		}
+	}
+
 	byID := make(map[string]ModelView, len(s.Models))
 	for _, view := range s.Models {
 		byID[view.Catalog.ID] = view
@@ -706,7 +812,11 @@ func (s *Snapshot) routeModelsPlanned(m *Manager, model, sessionID string) []Mod
 	}
 	leaves, err := router.ExpandNestedGroups(groupName, groups)
 	if err != nil {
-		return nil
+		return nil, planMeta
+	}
+	priceMap := make(map[string]pricing.Price, len(pricing.Builtin))
+	for _, p := range pricing.Builtin {
+		priceMap[strings.ToLower(p.Model)] = p
 	}
 	candidates := make([]router.Candidate, 0, len(leaves))
 	views := make(map[string]ModelView, len(leaves))
@@ -719,28 +829,43 @@ func (s *Snapshot) routeModelsPlanned(m *Manager, model, sessionID string) []Mod
 		if member.Weight <= 0 {
 			member.Weight = 1
 		}
+		isFree := view.Provider.Catalog.Kind == catalog.ProviderOllama || view.Provider.Catalog.Kind == catalog.ProviderLMStudio
+		inPrice, outPrice := -1.0, -1.0
+		if p, ok := lookupModelPrice(priceMap, view.Catalog.UpstreamID, view.Catalog.PublicID); ok {
+			inPrice, outPrice = p.Input, p.Output
+			if p.Currency == "CNY" {
+				inPrice /= pricing.USDToCNY
+				outPrice /= pricing.USDToCNY
+			}
+			if inPrice == 0 && outPrice == 0 {
+				isFree = true
+			}
+		}
 		candidates = append(candidates, router.Candidate{
-			ID:          view.Catalog.ID,
-			Priority:    member.Priority,
-			Weight:      member.Weight,
-			UsageCount:  m.routeUsageCount(view.Provider.Catalog.ID, view.Catalog.PublicID),
-			CoolingDown: m.cooldownActive(view.Provider.Catalog.ID, view.Catalog.PublicID),
+			ID:            view.Catalog.ID,
+			Priority:      member.Priority,
+			Weight:        member.Weight,
+			UsageCount:    m.routeUsageCount(view.Provider.Catalog.ID, view.Catalog.PublicID),
+			CoolingDown:   m.cooldownActive(view.Provider.Catalog.ID, view.Catalog.PublicID),
+			InputPrice:    inPrice,
+			OutputPrice:   outPrice,
+			IsFree:        isFree,
+			AvgLatencyMs:  m.avgModelLatencyMs(view.Provider.Catalog.ID, view.Catalog.PublicID),
+			ContextWindow: view.Catalog.ContextLimit,
 		})
 		views[view.Catalog.ID] = view
 	}
 	if len(candidates) == 0 {
-		return nil
+		return nil, planMeta
 	}
-	strategy := group.Strategy
-	if strings.TrimSpace(strategy) == "" {
-		strategy = router.ModeOrder
-	}
+	strategy := planMeta.strategy
 	affinity := group.AffinityMode
 	if strings.TrimSpace(affinity) == "" {
 		affinity = router.AffinityAuto
 	}
 	now := time.Now().UTC()
-	ordered := m.planner.Order(strategy, affinity, sessionID, candidates, now)
+	ordered, affHit := m.planner.OrderWithContext(strategy, affinity, sessionID, routeCtx, candidates, now)
+	planMeta.affinityHit = affHit
 	if sessionID != "" && affinity != router.AffinityOff && len(ordered) > 0 && !ordered[0].CoolingDown {
 		m.planner.RecordAffinity(sessionID, ordered[0].ID, now)
 	}
@@ -753,7 +878,22 @@ func (s *Snapshot) routeModelsPlanned(m *Manager, model, sessionID string) []Mod
 			out = append(out, view)
 		}
 	}
-	return out
+	return out, planMeta
+}
+
+func lookupModelPrice(prices map[string]pricing.Price, upstreamID, publicID string) (pricing.Price, bool) {
+	if p, ok := prices[strings.ToLower(strings.TrimSpace(upstreamID))]; ok {
+		return p, true
+	}
+	if p, ok := prices[strings.ToLower(strings.TrimSpace(publicID))]; ok {
+		return p, true
+	}
+	if idx := strings.LastIndex(publicID, "/"); idx >= 0 {
+		if p, ok := prices[strings.ToLower(strings.TrimSpace(publicID[idx+1:]))]; ok {
+			return p, true
+		}
+	}
+	return pricing.Price{}, false
 }
 
 func (m *Manager) routeUsageCount(providerID, model string) int64 {

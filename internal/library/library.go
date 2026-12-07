@@ -39,6 +39,33 @@ type Env struct {
 	XDGConfigHome string
 	AppData       string
 	LocalAppData  string
+	ProjectDir    string
+}
+
+// ValidateProjectDir checks that dir is an existing, non-symlink/junction absolute
+// directory with no traversal components.
+func ValidateProjectDir(dir string) (string, error) {
+	trimmed := strings.TrimSpace(dir)
+	if trimmed == "" || strings.ContainsRune(trimmed, '\x00') {
+		return "", ErrAgentUnavailable
+	}
+	if !filepath.IsAbs(trimmed) {
+		return "", ErrAgentUnavailable
+	}
+	for _, seg := range strings.FieldsFunc(trimmed, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if seg == ".." {
+			return "", ErrAgentUnavailable
+		}
+	}
+	cleaned := filepath.Clean(trimmed)
+	if err := ensureSafePath(cleaned); err != nil {
+		return "", err
+	}
+	info, err := os.Lstat(cleaned)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || reparseCheck(cleaned, info) {
+		return "", ErrAgentUnavailable
+	}
+	return cleaned, nil
 }
 
 func DefaultEnv() Env {
@@ -89,6 +116,23 @@ type RollbackResult struct {
 }
 
 func Targets(env Env) []Target {
+	if strings.TrimSpace(env.ProjectDir) != "" {
+		proj, err := ValidateProjectDir(env.ProjectDir)
+		if err != nil {
+			return []Target{
+				{ID: AgentCodex, Label: "Codex", Available: false},
+				{ID: AgentClaudeCode, Label: "Claude Code", Available: false},
+				{ID: AgentGeminiCLI, Label: "Gemini CLI", Available: false},
+				{ID: AgentOpenCode, Label: "OpenCode", Available: false},
+			}
+		}
+		return []Target{
+			{ID: AgentCodex, Label: "Codex", Path: filepath.Join(proj, "AGENTS.md"), Available: true},
+			{ID: AgentClaudeCode, Label: "Claude Code", Path: filepath.Join(proj, "CLAUDE.md"), Available: true},
+			{ID: AgentGeminiCLI, Label: "Gemini CLI", Path: filepath.Join(proj, "GEMINI.md"), Available: true},
+			{ID: AgentOpenCode, Label: "OpenCode", Path: filepath.Join(proj, "AGENTS.md"), Available: true},
+		}
+	}
 	definitions := []struct {
 		id, label string
 		paths     []string

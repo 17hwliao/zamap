@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -78,6 +79,15 @@ func (s *Store) Migrate(ctx context.Context) error {
 	if err := s.ensureColumn(ctx, "providers", "tls_insecure", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("catalog migration: %w", err)
 	}
+	if err := s.ensureColumn(ctx, "providers", "proxy_url", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "models", "reasoning", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "models", "context_limit", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
 	if err := s.ensureColumn(ctx, "client_keys", "revoked_at", "TEXT"); err != nil {
 		return fmt.Errorf("catalog migration: %w", err)
 	}
@@ -85,6 +95,12 @@ func (s *Store) Migrate(ctx context.Context) error {
 		return fmt.Errorf("catalog migration: %w", err)
 	}
 	if err := s.ensureColumn(ctx, "routing_groups", "affinity_mode", "TEXT NOT NULL DEFAULT 'auto'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "routing_groups", "rules_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return fmt.Errorf("catalog migration: %w", err)
+	}
+	if err := s.ensureColumn(ctx, "routing_groups", "intent_model", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return fmt.Errorf("catalog migration: %w", err)
 	}
 	if err := s.ensureColumn(ctx, "privacy_settings", "never_mask", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
@@ -171,7 +187,7 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 		data.Generation, _ = strconv.ParseInt(generation, 10, 64)
 	}
 
-	rows, err := q.QueryContext(ctx, `SELECT id,slug,name,base_url,kind,auth_type,tls_insecure,enabled,revision,created_at,updated_at
+	rows, err := q.QueryContext(ctx, `SELECT id,slug,name,base_url,kind,auth_type,proxy_url,tls_insecure,enabled,revision,created_at,updated_at
 		FROM providers WHERE deleted_at IS NULL ORDER BY slug`)
 	if err != nil {
 		return data, err
@@ -180,7 +196,7 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 		var p Provider
 		var tlsInsecure, enabled int
 		var created, updated string
-		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.BaseURL, &p.Kind, &p.AuthType, &tlsInsecure, &enabled, &p.Revision, &created, &updated); err != nil {
+		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.BaseURL, &p.Kind, &p.AuthType, &p.ProxyURL, &tlsInsecure, &enabled, &p.Revision, &created, &updated); err != nil {
 			rows.Close()
 			return data, err
 		}
@@ -220,16 +236,16 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 	}
 	rows.Close()
 
-	rows, err = q.QueryContext(ctx, `SELECT id,provider_id,upstream_id,public_id,enabled,stale,tools,vision,max_output_tokens,source,created_at,updated_at
+	rows, err = q.QueryContext(ctx, `SELECT id,provider_id,upstream_id,public_id,enabled,stale,tools,vision,reasoning,context_limit,max_output_tokens,source,created_at,updated_at
 		FROM models ORDER BY public_id`)
 	if err != nil {
 		return data, err
 	}
 	for rows.Next() {
 		var m Model
-		var enabled, stale, tools, vision int
+		var enabled, stale, tools, vision, reasoning int
 		var created, updated string
-		if err := rows.Scan(&m.ID, &m.ProviderID, &m.UpstreamID, &m.PublicID, &enabled, &stale, &tools, &vision, &m.MaxOutputTokens, &m.Source, &created, &updated); err != nil {
+		if err := rows.Scan(&m.ID, &m.ProviderID, &m.UpstreamID, &m.PublicID, &enabled, &stale, &tools, &vision, &reasoning, &m.ContextLimit, &m.MaxOutputTokens, &m.Source, &created, &updated); err != nil {
 			rows.Close()
 			return data, err
 		}
@@ -237,6 +253,7 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 		m.Stale = stale != 0
 		m.Tools = tools != 0
 		m.Vision = vision != 0
+		m.Reasoning = reasoning != 0
 		m.CreatedAt = parseTime(created)
 		m.UpdatedAt = parseTime(updated)
 		data.Models = append(data.Models, m)
@@ -287,14 +304,15 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 	}
 	rows.Close()
 
-	rows, err = q.QueryContext(ctx, `SELECT name,description,strategy,affinity_mode,enabled FROM routing_groups ORDER BY name`)
+	rows, err = q.QueryContext(ctx, `SELECT name,description,strategy,affinity_mode,rules_json,intent_model,enabled FROM routing_groups ORDER BY name`)
 	if err != nil {
 		return data, err
 	}
 	for rows.Next() {
 		var g RoutingGroup
+		var rulesJSON string
 		var enabled int
-		if err := rows.Scan(&g.Name, &g.Description, &g.Strategy, &g.AffinityMode, &enabled); err != nil {
+		if err := rows.Scan(&g.Name, &g.Description, &g.Strategy, &g.AffinityMode, &rulesJSON, &g.IntentModel, &enabled); err != nil {
 			rows.Close()
 			return data, err
 		}
@@ -303,6 +321,9 @@ func (s *Store) LoadData(ctx context.Context, q Queryer) (SnapshotData, error) {
 		}
 		if strings.TrimSpace(g.AffinityMode) == "" {
 			g.AffinityMode = "auto"
+		}
+		if strings.TrimSpace(rulesJSON) != "" && strings.TrimSpace(rulesJSON) != "[]" {
+			_ = json.Unmarshal([]byte(rulesJSON), &g.Rules)
 		}
 		g.Enabled = enabled != 0
 		data.RoutingGroups = append(data.RoutingGroups, g)

@@ -93,8 +93,21 @@ func ValidateAssetContent(kind, name, content string) error {
 
 // fileTargets returns the managed file path for skill/subagent assets.
 func fileTargets(env Env, agentID, kind, name string) (string, error) {
+	if !slugPattern.MatchString(name) {
+		return "", ErrSlugInvalid
+	}
+	if strings.TrimSpace(env.ProjectDir) != "" {
+		proj, err := ValidateProjectDir(env.ProjectDir)
+		if err != nil {
+			return "", err
+		}
+		if kind == KindSkill {
+			return filepath.Join(proj, ".claude", "skills", name, "SKILL.md"), nil
+		}
+		return filepath.Join(proj, ".claude", "agents", name+".md"), nil
+	}
 	home := strings.TrimSpace(env.HomeDir)
-	if home == "" || !slugPattern.MatchString(name) {
+	if home == "" {
 		return "", ErrSlugInvalid
 	}
 	switch agentID {
@@ -309,6 +322,13 @@ type mcpTarget struct {
 }
 
 func mcpTargets(env Env, agentID string) (mcpTarget, error) {
+	if strings.TrimSpace(env.ProjectDir) != "" {
+		proj, err := ValidateProjectDir(env.ProjectDir)
+		if err != nil {
+			return mcpTarget{}, err
+		}
+		return mcpTarget{path: filepath.Join(proj, ".mcp.json"), section: "mcpServers"}, nil
+	}
 	home := strings.TrimSpace(env.HomeDir)
 	if home == "" {
 		return mcpTarget{}, ErrAgentUnavailable

@@ -291,3 +291,5 @@ html[data-motion="off"] .quick-card:hover { transform: none; }
 @media (max-width: 720px) { .product-panel .row-actions { flex-wrap: wrap; } .product-panel .button { min-height: 44px; } .product-row > span { flex-basis: 100%; } }
 @media (max-width: 720px) { .product-panel .form-grid > [class*="span-"] { grid-column: 1 / -1; } }
 @media (prefers-reduced-motion: reduce) { .pixel-transition { display: none; } }
+.lan-qr-box { margin: 0.75rem 0; max-width: 180px; padding: 8px; background: #fff; border: 1px solid rgba(255, 42, 74, 0.35); border-radius: 6px; }
+.lan-qr-box svg { display: block; width: 100%; height: auto; }

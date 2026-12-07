@@ -693,6 +693,15 @@
             </tbody>
           </table>
         </div>
+
+        <article class="panel product-panel">
+          <div class="row-actions">
+            <h3>脱敏上游对照记录</h3>
+            <button id="refresh-privacy-records" class="button" type="button">刷新对照记录</button>
+          </div>
+          <p class="hint">仅存于内存（最近 100 条），只展示发往上游的占位符化片段，绝不保存原始明文。</p>
+          <div id="privacy-records-list" class="product-list" role="status"></div>
+        </article>
       </section>
 
       <section id="host-section" class="section app-section" data-view="host" aria-labelledby="host-heading" hidden>
@@ -749,12 +758,12 @@
 
         <article class="panel product-panel"><h3>平台工具与加密同步</h3>
           <p>MCP 接入：<code id="mcp-address">等待网关地址</code>（POST，使用网关 Key）</p>
-          <p class="hint">内置 web_search、fetch_url、save_memory、search_memory、list_memories、delete_memory；搜索源可在下方配置。</p>
+          <p class="hint">内置 web_search、web_fetch、generate_image、generate_video、memory_save、memory_search、memory_delete（7 工具）；支持 12 搜索源。</p>
           <form id="memory-search-form" class="form-grid"><label class="field span-8" for="memory-query"><span>共享 Memory 搜索</span><input id="memory-query" type="search"></label><div class="span-4"><button type="submit" class="button">搜索记忆</button></div></form><div id="memory-list" class="product-list" role="status"></div>
-          <details><summary>WebDAV / S3 同步设置</summary><form id="sync-form" class="form-grid" autocomplete="off">
-            <label class="field span-6" for="sync-backend"><span>存储类型</span><select id="sync-backend"><option value="webdav">WebDAV</option><option value="s3">S3</option></select></label>
+          <details><summary>WebDAV / S3 / GitHub 同步设置</summary><form id="sync-form" class="form-grid" autocomplete="off">
+            <label class="field span-6" for="sync-backend"><span>存储类型</span><select id="sync-backend"><option value="webdav">WebDAV</option><option value="s3">S3</option><option value="github">GitHub</option></select></label>
             <label class="field span-6" for="sync-name"><span>加密归档文件名</span><input id="sync-name" value="zamap.zmb" required></label>
-            <label class="field span-12" for="sync-endpoint"><span>服务地址</span><input id="sync-endpoint" type="url" required placeholder="https://storage.example.com/zamap"></label>
+            <label class="field span-12" for="sync-endpoint"><span>服务地址（GitHub 默认 api.github.com）</span><input id="sync-endpoint" type="url" placeholder="https://storage.example.com/zamap"></label>
             <label class="field span-6" for="sync-username"><span>WebDAV 用户名</span><input id="sync-username" autocomplete="off"></label>
             <label class="field span-6" for="sync-password"><span>WebDAV 密码</span><input id="sync-password" type="password" autocomplete="new-password"></label>
             <label class="field span-6" for="sync-bucket"><span>S3 Bucket</span><input id="sync-bucket"></label>
@@ -762,6 +771,10 @@
             <label class="field span-6" for="sync-access-key"><span>S3 Access Key</span><input id="sync-access-key" type="password" autocomplete="new-password"></label>
             <label class="field span-6" for="sync-secret-key"><span>S3 Secret Key</span><input id="sync-secret-key" type="password" autocomplete="new-password"></label>
             <label class="field span-12" for="sync-session-token"><span>S3 临时会话凭证（可选）</span><input id="sync-session-token" type="password" autocomplete="new-password"></label>
+            <label class="field span-4" for="sync-owner"><span>GitHub Owner</span><input id="sync-owner" autocomplete="off"></label>
+            <label class="field span-4" for="sync-repo"><span>GitHub Repo</span><input id="sync-repo" autocomplete="off"></label>
+            <label class="field span-4" for="sync-branch"><span>GitHub Branch</span><input id="sync-branch" placeholder="main"></label>
+            <label class="field span-12" for="sync-token"><span>GitHub Token</span><input id="sync-token" type="password" autocomplete="new-password"></label>
             <div class="span-12"><button type="submit" class="button button-primary">保存同步设置</button></div>
           </form></details>
           <form id="sync-action-form" class="form-grid" autocomplete="off"><label class="field span-8" for="sync-passphrase"><span>加密归档密码（仅本次使用）</span><input id="sync-passphrase" type="password" autocomplete="new-password" required></label><div class="span-4 row-actions"><button type="submit" name="action" value="push" class="button">Push 上传</button><button type="submit" name="action" value="pull" class="button button-danger">Pull 还原</button></div></form>
@@ -769,6 +782,29 @@
           <form id="otlp-form" class="form-grid"><label class="field span-4" for="otlp-enabled"><span>导出运行遥测</span><input id="otlp-enabled" type="checkbox" class="toggle"></label><label class="field span-8" for="otlp-endpoint"><span>OTLP HTTP 接收地址</span><input id="otlp-endpoint" type="url" placeholder="http://127.0.0.1:4318"></label><div class="span-12"><button type="submit" class="button">保存遥测设置</button></div></form>
           <p id="platform-status" role="status">遥测默认关闭；不包含提示词、凭据或记忆正文。</p>
           <details><summary>搜索工具来源</summary><form id="tools-form" class="form-grid"><label class="field span-12" for="tools-sources"><span>搜索源配置（JSON 数组）</span><textarea id="tools-sources" rows="6" spellcheck="false">[]</textarea></label><p class="hint span-12">配置格式参见 README。保存时请提供真实搜索 API Key；已保存凭据以星号显示。</p><div class="span-12"><button type="submit" class="button">保存搜索来源</button></div></form></details>
+        </article>
+
+        <article class="panel product-panel">
+          <h3>LAN 扫码接入与单机平台服务</h3>
+          <div class="form-grid">
+            <div class="span-6">
+              <p>主地址：<code id="lan-primary-url">等待加载</code></p>
+              <div id="lan-qr-box" class="lan-qr-box" aria-label="LAN 接入二维码"></div>
+              <div class="row-actions">
+                <button id="refresh-lan-btn" class="button" type="button">刷新 LAN 信息</button>
+              </div>
+            </div>
+            <div class="span-6">
+              <label class="field" for="platform-keepawake"><span>Keep Awake 防休眠</span><input id="platform-keepawake" type="checkbox" class="toggle"></label>
+              <label class="field" for="platform-autostart"><span>开机自启</span><input id="platform-autostart" type="checkbox" class="toggle"></label>
+              <div class="row-actions">
+                <button id="platform-check-update" class="button" type="button">检查更新</button>
+                <button id="platform-agent-versions" class="button" type="button">检测 Agent CLI</button>
+              </div>
+              <p id="platform-update-status" class="hint" role="status">点击检查更新获取最新 Release。</p>
+              <div id="agent-versions-list" class="product-list" role="status"></div>
+            </div>
+          </div>
         </article>
         <form id="local-model-import-form" class="panel inset-panel" autocomplete="off">
           <h3>导入本地模型来源</h3>
@@ -816,7 +852,12 @@
           </div>
           <button id="refresh-providers" class="button button-small" type="button">刷新服务商</button>
         </div>
-          <article class="panel product-panel"><h3>导入服务商链接</h3><form id="import-link-form" class="form-grid" autocomplete="off"><label class="field span-12" for="import-link"><span>zamap://import 链接</span><input id="import-link" type="password" autocomplete="new-password" required placeholder="zamap://import?slug=..."></label><div class="span-12 row-actions"><button type="submit" class="button">预览链接</button><button id="import-link-confirm" type="button" class="button button-primary" disabled>确认导入</button></div></form><p id="import-link-preview" role="status">链接可能包含 API Key，仅发送给本机管理面。</p></article>
+          <article class="panel product-panel">
+            <h3>导入服务商链接与 models.dev 目录同步</h3>
+            <form id="import-link-form" class="form-grid" autocomplete="off"><label class="field span-12" for="import-link"><span>zamap://import 链接</span><input id="import-link" type="password" autocomplete="new-password" required placeholder="zamap://import?slug=..."></label><div class="span-12 row-actions"><button type="submit" class="button">预览链接</button><button id="import-link-confirm" type="button" class="button button-primary" disabled>确认导入</button><button id="sync-modelsdev-btn" type="button" class="button">同步 models.dev</button></div></form>
+            <p id="import-link-preview" role="status">链接可能包含 API Key，仅发送给本机管理面。</p>
+            <p id="modelsdev-status" class="hint" role="status">可一键拉取 models.dev 元数据并补全上下文窗口、能力标签与参考价格。</p>
+          </article>
 
         <div class="section-grid">
           <form id="provider-form" class="panel inset-panel" autocomplete="off">
@@ -950,8 +991,10 @@
               <span>名称</span>
               <input id="routing-group-name" name="name" type="text" required autocomplete="off" spellcheck="false" placeholder="例如 auto">
             </label>
-              <label class="field span-6" for="routing-strategy"><span>路由策略</span><select id="routing-strategy"><option>smart</option><option>order</option><option>rotate</option><option>usage</option><option>weight</option><option>pace</option></select></label>
+              <label class="field span-6" for="routing-strategy"><span>路由策略</span><select id="routing-strategy"><option>smart</option><option>order</option><option>rotate</option><option>usage</option><option>weight</option><option>pace</option><option>free</option><option>fast</option><option>cheap</option><option>expiring</option><option>fit</option></select></label>
               <label class="field span-6" for="routing-affinity"><span>会话亲和</span><select id="routing-affinity"><option>auto</option><option>session</option><option>turn</option><option>off</option><option>strict</option></select></label>
+              <label class="field span-6" for="routing-intent-model"><span>意图分类模型 <span class="optional">可选</span></span><input id="routing-intent-model" type="text" autocomplete="off" spellcheck="false" placeholder="例如 provider/gpt-4o-mini"></label>
+              <label class="field span-6" for="routing-rules-json"><span>条件规则 JSON <span class="optional">可选</span></span><input id="routing-rules-json" type="text" autocomplete="off" spellcheck="false" placeholder='[{"name":"code","intent":"coding","target":"p/m"}]'></label>
             <label class="field span-5" for="routing-group-description">
               <span>描述 <span class="optional">可选</span></span>
               <input id="routing-group-description" name="description" type="text" autocomplete="off" placeholder="用途说明">
@@ -1016,6 +1059,15 @@
             </tbody>
           </table>
         </div>
+
+        <article class="panel product-panel">
+          <div class="row-actions">
+            <h3>实时路由追踪</h3>
+            <button id="refresh-routing-trace" class="button" type="button">刷新 Trace</button>
+          </div>
+          <p class="hint">保留最近 200 条内存态路由决策记录（策略、规则命中、意图、亲和与延迟）。</p>
+          <div id="routing-trace-list" class="product-list" role="status"></div>
+        </article>
       </section>
 
       <section id="keys-section" class="section app-section" data-view="keys" aria-labelledby="keys-heading" hidden>

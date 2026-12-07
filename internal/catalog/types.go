@@ -25,6 +25,7 @@ type Provider struct {
 	BaseURL     string    `json:"base_url"`
 	Kind        string    `json:"kind"`
 	AuthType    string    `json:"auth_type"`
+	ProxyURL    string    `json:"proxy_url,omitempty"`
 	TLSInsecure bool      `json:"tls_insecure"`
 	Enabled     bool      `json:"enabled"`
 	Revision    int       `json:"revision"`
@@ -54,6 +55,8 @@ type Model struct {
 	Stale           bool      `json:"stale"`
 	Tools           bool      `json:"tools"`
 	Vision          bool      `json:"vision"`
+	Reasoning       bool      `json:"reasoning"`
+	ContextLimit    int       `json:"context_limit,omitempty"`
 	MaxOutputTokens int       `json:"max_output_tokens"`
 	Source          string    `json:"source"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -87,13 +90,25 @@ type RoutingMember struct {
 	Enabled  bool   `json:"enabled"`
 }
 
+type RoutingRule struct {
+	Name      string `json:"name"`
+	AgentID   string `json:"agent_id,omitempty"`
+	MinTokens int    `json:"min_tokens,omitempty"`
+	HasImages *bool  `json:"has_images,omitempty"`
+	Reasoning *bool  `json:"reasoning,omitempty"`
+	Intent    string `json:"intent,omitempty"`
+	Target    string `json:"target"`
+}
+
 type RoutingGroup struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	Strategy    string          `json:"strategy"`
-	AffinityMode string         `json:"affinity_mode"`
-	Enabled     bool            `json:"enabled"`
-	Members     []RoutingMember `json:"members"`
+	Name         string          `json:"name"`
+	Description  string          `json:"description"`
+	Strategy     string          `json:"strategy"`
+	AffinityMode string          `json:"affinity_mode"`
+	IntentModel  string          `json:"intent_model,omitempty"`
+	Rules        []RoutingRule   `json:"rules,omitempty"`
+	Enabled      bool            `json:"enabled"`
+	Members      []RoutingMember `json:"members"`
 }
 
 type SnapshotData struct {

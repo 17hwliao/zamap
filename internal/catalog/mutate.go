@@ -21,9 +21,9 @@ func InsertProvider(ctx context.Context, tx *sql.Tx, p Provider) error {
 		p.Kind = ProviderOpenAICompatible
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO providers
-		(id,slug,name,base_url,kind,auth_type,tls_insecure,enabled,revision,created_at,updated_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.Slug, p.Name, p.BaseURL, p.Kind, p.AuthType, boolInt(p.TLSInsecure), boolInt(p.Enabled), p.Revision,
+		(id,slug,name,base_url,kind,auth_type,proxy_url,tls_insecure,enabled,revision,created_at,updated_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.Slug, p.Name, p.BaseURL, p.Kind, p.AuthType, p.ProxyURL, boolInt(p.TLSInsecure), boolInt(p.Enabled), p.Revision,
 		formatTime(p.CreatedAt), formatTime(p.UpdatedAt))
 	if isUniqueError(err) {
 		return ErrConflict
@@ -47,10 +47,10 @@ func UpdateProviderCAS(ctx context.Context, tx *sql.Tx, p Provider, expectedRevi
 
 func updateProvider(ctx context.Context, tx *sql.Tx, p Provider, expectedRevision *int) error {
 	query := `UPDATE providers SET
-		name=?,base_url=?,kind=?,auth_type=?,tls_insecure=?,enabled=?,revision=?,updated_at=?
+		name=?,base_url=?,kind=?,auth_type=?,proxy_url=?,tls_insecure=?,enabled=?,revision=?,updated_at=?
 		WHERE id=? AND deleted_at IS NULL`
 	args := []any{
-		p.Name, p.BaseURL, p.Kind, p.AuthType, boolInt(p.TLSInsecure), boolInt(p.Enabled),
+		p.Name, p.BaseURL, p.Kind, p.AuthType, p.ProxyURL, boolInt(p.TLSInsecure), boolInt(p.Enabled),
 		p.Revision, formatTime(p.UpdatedAt), p.ID,
 	}
 	if expectedRevision != nil {

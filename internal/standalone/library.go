@@ -20,17 +20,20 @@ type LibraryAssetInput struct {
 }
 
 type LibraryApplyInput struct {
-	Agents  []string `json:"agents"`
-	Confirm bool     `json:"confirm"`
+	Agents     []string `json:"agents"`
+	Confirm    bool     `json:"confirm"`
+	ProjectDir string   `json:"project_dir,omitempty"`
 }
 
 type LibraryRollbackInput struct {
-	Agents []string `json:"agents"`
-	Force  bool     `json:"force"`
+	Agents     []string `json:"agents"`
+	Force      bool     `json:"force"`
+	ProjectDir string   `json:"project_dir,omitempty"`
 }
 
 type LibraryPreviewInput struct {
-	Agent string `json:"agent"`
+	Agent      string `json:"agent"`
+	ProjectDir string `json:"project_dir,omitempty"`
 }
 
 type LibraryView struct {
@@ -93,15 +96,31 @@ func (a *App) DeleteLibraryAsset(ctx context.Context, id string) error {
 	return a.store.DeleteLibraryAsset(ctx, id)
 }
 
+func (a *App) libraryEnvFor(projectDir string) library.Env {
+	env := a.libraryEnv
+	if strings.TrimSpace(projectDir) != "" {
+		env.ProjectDir = strings.TrimSpace(projectDir)
+	}
+	return env
+}
+
 func (a *App) PreviewLibraryAsset(ctx context.Context, id, agentID string) (library.Change, error) {
+	return a.PreviewLibraryAssetInProject(ctx, id, agentID, "")
+}
+
+func (a *App) PreviewLibraryAssetInProject(ctx context.Context, id, agentID, projectDir string) (library.Change, error) {
 	asset, err := a.store.GetLibraryAsset(ctx, id)
 	if err != nil {
 		return library.Change{}, err
 	}
-	return library.PreviewByKind(a.libraryEnv, strings.TrimSpace(agentID), asset.ID, asset.Kind, asset.Name, asset.Content)
+	return library.PreviewByKind(a.libraryEnvFor(projectDir), strings.TrimSpace(agentID), asset.ID, asset.Kind, asset.Name, asset.Content)
 }
 
 func (a *App) ApplyLibraryAsset(ctx context.Context, id string, agents []string, confirm bool) ([]library.Result, error) {
+	return a.ApplyLibraryAssetInProject(ctx, id, agents, confirm, "")
+}
+
+func (a *App) ApplyLibraryAssetInProject(ctx context.Context, id string, agents []string, confirm bool, projectDir string) ([]library.Result, error) {
 	if !confirm {
 		return nil, errors.New("library_apply_requires_confirm")
 	}
@@ -116,8 +135,9 @@ func (a *App) ApplyLibraryAsset(ctx context.Context, id string, agents []string,
 	if len(agents) == 0 {
 		return nil, errors.New("library_agents_required")
 	}
+	env := a.libraryEnvFor(projectDir)
 	for _, agentID := range agents {
-		if _, err := library.PreviewByKind(a.libraryEnv, agentID, asset.ID, asset.Kind, asset.Name, asset.Content); err != nil {
+		if _, err := library.PreviewByKind(env, agentID, asset.ID, asset.Kind, asset.Name, asset.Content); err != nil {
 			return nil, err
 		}
 	}
@@ -131,7 +151,7 @@ func (a *App) ApplyLibraryAsset(ctx context.Context, id string, agents []string,
 	}
 	results := make([]library.Result, 0, len(agents))
 	for _, agentID := range agents {
-		result, err := library.ApplyByKind(a.libraryEnv, a.cfg.DataDir, agentID, asset.ID, asset.Kind, asset.Name, asset.Content)
+		result, err := library.ApplyByKind(env, a.cfg.DataDir, agentID, asset.ID, asset.Kind, asset.Name, asset.Content)
 		if err != nil {
 			return results, err
 		}
@@ -152,6 +172,10 @@ func (a *App) ApplyLibraryAsset(ctx context.Context, id string, agents []string,
 }
 
 func (a *App) RollbackLibraryAsset(ctx context.Context, id string, agents []string, force bool) ([]library.RollbackResult, error) {
+	return a.RollbackLibraryAssetInProject(ctx, id, agents, force, "")
+}
+
+func (a *App) RollbackLibraryAssetInProject(ctx context.Context, id string, agents []string, force bool, projectDir string) ([]library.RollbackResult, error) {
 	asset, err := a.store.GetLibraryAsset(ctx, id)
 	if err != nil {
 		return nil, err
@@ -168,10 +192,11 @@ func (a *App) RollbackLibraryAsset(ctx context.Context, id string, agents []stri
 	for _, binding := range existing {
 		previous[binding.AgentID] = binding
 	}
+	env := a.libraryEnvFor(projectDir)
 	results := make([]library.RollbackResult, 0, len(agents))
 	for _, agentID := range agents {
 		binding := previous[agentID]
-			result, err := library.RollbackByKind(a.libraryEnv, a.cfg.DataDir, agentID, asset.ID, asset.Kind, asset.Name, binding.ContentHash, force)
+		result, err := library.RollbackByKind(env, a.cfg.DataDir, agentID, asset.ID, asset.Kind, asset.Name, binding.ContentHash, force)
 		if err != nil {
 			return results, err
 		}
@@ -300,7 +325,7 @@ func (s *adminService) handleLibrary(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, "invalid_json")
 				return
 			}
-			change, err := s.app.PreviewLibraryAsset(r.Context(), parts[0], input.Agent)
+			change, err := s.app.PreviewLibraryAssetInProject(r.Context(), parts[0], input.Agent, input.ProjectDir)
 			if err != nil {
 				writeOperationError(w, err)
 				return
@@ -312,7 +337,7 @@ func (s *adminService) handleLibrary(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, "invalid_json")
 				return
 			}
-			results, err := s.app.ApplyLibraryAsset(r.Context(), parts[0], input.Agents, input.Confirm)
+			results, err := s.app.ApplyLibraryAssetInProject(r.Context(), parts[0], input.Agents, input.Confirm, input.ProjectDir)
 			if err != nil {
 				writeOperationError(w, err)
 				return
@@ -324,7 +349,7 @@ func (s *adminService) handleLibrary(w http.ResponseWriter, r *http.Request) {
 				writeError(w, http.StatusBadRequest, "invalid_json")
 				return
 			}
-			results, err := s.app.RollbackLibraryAsset(r.Context(), parts[0], input.Agents, input.Force)
+			results, err := s.app.RollbackLibraryAssetInProject(r.Context(), parts[0], input.Agents, input.Force, input.ProjectDir)
 			if err != nil {
 				writeOperationError(w, err)
 				return

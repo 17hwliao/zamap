@@ -3,6 +3,7 @@ package cloudsync
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -84,5 +85,84 @@ func TestSignatureStableAndPayloadBound(t *testing.T) {
 	SignV4(plus, nil, "us-east-1", "access", "secret", "", now)
 	if plus.URL.EscapedPath() != "/bucket/a%2Bb.zmb" {
 		t.Fatal(plus.URL)
+	}
+}
+
+func TestGitHubBackendRoundTrip(t *testing.T) {
+	var storedContent string
+	var storedSHA string
+	var lastPutSHA string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer gh_tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path != "/repos/octo/vault/contents/backups/state.zmb" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			if storedContent == "" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"sha":      storedSHA,
+				"size":     len(storedContent),
+				"content":  storedContent,
+				"encoding": "base64",
+			})
+		case http.MethodPut:
+			var req struct {
+				Content string `json:"content"`
+				SHA     string `json:"sha"`
+				Branch  string `json:"branch"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			lastPutSHA = req.SHA
+			storedContent = req.Content
+			if storedSHA == "" {
+				storedSHA = "sha_v1"
+			} else {
+				storedSHA = "sha_v2"
+			}
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"content":{"sha":"` + storedSHA + `"}}`))
+		}
+	}))
+	defer s.Close()
+
+	b := &GitHubBackend{
+		APIBase:    s.URL,
+		Owner:      "octo",
+		Repo:       "vault",
+		Branch:     "main",
+		PathPrefix: "backups",
+		Token:      "gh_tok",
+	}
+	ctx := context.Background()
+	if err := b.Push(ctx, "state.zmb", []byte("ZMB1-v1")); err != nil {
+		t.Fatalf("first push failed: %v", err)
+	}
+	if lastPutSHA != "" {
+		t.Fatalf("expected empty sha on create, got %q", lastPutSHA)
+	}
+	if err := b.Push(ctx, "state.zmb", []byte("ZMB1-v2")); err != nil {
+		t.Fatalf("second push failed: %v", err)
+	}
+	if lastPutSHA != "sha_v1" {
+		t.Fatalf("expected sha_v1 on update, got %q", lastPutSHA)
+	}
+	got, err := b.Pull(ctx, "state.zmb")
+	if err != nil || string(got) != "ZMB1-v2" {
+		t.Fatalf("pull unexpected: %q err=%v", string(got), err)
+	}
+	info, err := b.Stat(ctx, "state.zmb")
+	if err != nil || info.ETag != "sha_v2" {
+		t.Fatalf("stat unexpected: %+v err=%v", info, err)
 	}
 }

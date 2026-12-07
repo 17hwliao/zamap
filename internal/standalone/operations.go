@@ -24,15 +24,16 @@ import (
 )
 
 type ProviderInput struct {
-	Slug        string `json:"slug"`
-	Name        string `json:"name"`
-	BaseURL     string `json:"base_url"`
-	Kind        string `json:"kind"`
-	AuthType    string `json:"auth_type"`
-	APIKey      string `json:"api_key"`
-	TLSInsecure *bool  `json:"tls_insecure,omitempty"`
-	Enabled     *bool  `json:"enabled,omitempty"`
-	Revision    *int   `json:"revision,omitempty"`
+	Slug        string  `json:"slug"`
+	Name        string  `json:"name"`
+	BaseURL     string  `json:"base_url"`
+	Kind        string  `json:"kind"`
+	AuthType    string  `json:"auth_type"`
+	APIKey      string  `json:"api_key"`
+	ProxyURL    *string `json:"proxy_url,omitempty"`
+	TLSInsecure *bool   `json:"tls_insecure,omitempty"`
+	Enabled     *bool   `json:"enabled,omitempty"`
+	Revision    *int    `json:"revision,omitempty"`
 }
 
 type ModelInput struct {
@@ -125,6 +126,9 @@ func (m *Manager) UpdateProvider(ctx context.Context, id string, input ProviderI
 	}
 	if input.TLSInsecure != nil {
 		current.TLSInsecure = *input.TLSInsecure
+	}
+	if input.ProxyURL != nil {
+		current.ProxyURL = strings.TrimSpace(*input.ProxyURL)
 	}
 	if input.Enabled != nil {
 		current.Enabled = *input.Enabled
@@ -544,6 +548,9 @@ func (m *Manager) providerRecord(input ProviderInput, now time.Time, id string, 
 	if input.TLSInsecure != nil {
 		p.TLSInsecure = *input.TLSInsecure
 	}
+	if input.ProxyURL != nil {
+		p.ProxyURL = strings.TrimSpace(*input.ProxyURL)
+	}
 	if err := validateProvider(p, input.APIKey, false); err != nil {
 		return catalog.Provider{}, nil, err
 	}
@@ -641,6 +648,9 @@ func validateProvider(p catalog.Provider, apiKey string, hasCredential bool) err
 	}
 	if p.AuthType != catalog.AuthBearer && p.AuthType != catalog.AuthNone {
 		return errors.New("provider_auth_type_invalid")
+	}
+	if _, err := ValidateProxyURL(p.ProxyURL); err != nil {
+		return err
 	}
 	if workbuddy.IsWorkBuddyKind(p.Kind) {
 		if p.AuthType != catalog.AuthBearer {

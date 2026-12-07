@@ -156,15 +156,48 @@
       for (const p of extractList(v, ["data"])) { const option = document.createElement("option"); option.value = p.slug; option.textContent = `${p.name} · ${p.category}`; byID("provider-preset").append(option); }
     });
     if (view === "usage") await Promise.allSettled([loadBills(), loadPrices()]);
+    if (view === "routing") await loadRoutingTrace();
+    if (view === "privacy") await loadPrivacyRecords();
     if (view === "host") {
       byID("mcp-address").textContent = (app.agentDefaultBase || "http://127.0.0.1:18080").replace(/\/$/, "") + "/mcp";
       await Promise.allSettled([
         loadMemory(),
-        productRead("sync", "/admin/sync/config", (v) => { if (byID("sync-form").dataset.dirty) return; for (const key of ["backend", "endpoint", "username", "password", "bucket", "region", "access_key", "secret_key", "session_token", "name"]) { const node = byID("sync-" + key.replaceAll("_", "-")); node.value = v[key] || (key === "name" ? "zamap.zmb" : key === "backend" ? "webdav" : ""); } byID("sync-status").textContent = v.endpoint ? "已加载加密同步设置。" : "尚未配置云同步。"; }),
+        productRead("sync", "/admin/sync/config", (v) => { if (byID("sync-form").dataset.dirty) return; for (const key of ["backend", "endpoint", "username", "password", "bucket", "region", "access_key", "secret_key", "session_token", "owner", "repo", "branch", "token", "name"]) { const node = byID("sync-" + key.replaceAll("_", "-")); if (node) node.value = v[key] || (key === "name" ? "zamap.zmb" : key === "backend" ? "webdav" : ""); } byID("sync-status").textContent = (v.endpoint || v.repo) ? "已加载加密同步设置。" : "尚未配置云同步。"; }),
         productRead("platform", "/admin/otlp", (v) => { if (byID("otlp-form").dataset.dirty) return; byID("otlp-enabled").checked = v.enabled === true; byID("otlp-endpoint").value = v.endpoint || ""; byID("platform-status").textContent = v.enabled ? "遥测导出已开启。" : "遥测导出已关闭。"; }),
         productRead("tools", "/admin/tools/config", (v) => { if (!byID("tools-form").dataset.dirty) byID("tools-sources").value = JSON.stringify(v.sources || [], null, 2); }),
+        loadLANInfo(),
+        loadPlatformService(),
       ]);
     }
+  }
+  function loadRoutingTrace() {
+    return productRead("routing-trace", "/admin/routing/trace?limit=50", (v) => {
+      const items = extractList(v, ["traces"]);
+      productList("routing-trace-list", items, (t) => `${t.requested_model || "-"} → ${t.selected_model || "-"} · ${t.strategy || "direct"}${t.matched_rule ? " · rule:" + t.matched_rule : ""}${t.intent ? " · intent:" + t.intent : ""}${t.affinity_hit ? " · 亲和" : ""} · ${t.latency_ms ?? 0}ms · ${t.status || "ok"}`);
+    });
+  }
+  function loadPrivacyRecords() {
+    return productRead("privacy-records", "/admin/privacy/records?limit=50", (v) => {
+      const items = extractList(v, ["records"]);
+      productList("privacy-records-list", items, (r) => `[${r.action || "mask"}] ${r.key_id || "-"} · ${(r.categories || []).join(",")} (${r.count || 0}) · ${r.masked_preview || ""}`);
+    });
+  }
+  function loadLANInfo() {
+    return productRead("lan-info", "/admin/lan/info", (v) => {
+      byID("lan-primary-url").textContent = v.primary_url || "-";
+      const box = byID("lan-qr-box");
+      if (box && typeof v.qr_svg === "string" && v.qr_svg.trim().startsWith("<svg")) {
+        const doc = new DOMParser().parseFromString(v.qr_svg, "image/svg+xml");
+        const svg = doc.documentElement;
+        if (svg && svg.tagName.toLowerCase() === "svg") box.replaceChildren(document.importNode(svg, true));
+      }
+    });
+  }
+  function loadPlatformService() {
+    return productRead("platform-service", "/admin/platform/status", (v) => {
+      if (byID("platform-keepawake")) byID("platform-keepawake").checked = !!v.keepawake?.enabled;
+      if (byID("platform-autostart")) byID("platform-autostart").checked = !!v.autostart?.enabled;
+    });
   }
   function loadMemory() { return productRead("memory", "/admin/memory?q=" + encodeURIComponent(byID("memory-query").value), (v) => {
     const list = Array.isArray(v) ? v : extractList(v, ["data"]);
@@ -207,10 +240,18 @@
     bindProductForm("price-form", async () => { const body = { model: byID("price-model").value.trim(), currency: byID("price-currency").value }; for (const key of ["input", "output", "cache_read", "cache_write"]) body[key] = Number(byID("price-" + key.replaceAll("_", "-")).value); await api("/admin/prices", { method: "PUT", body }); await Promise.allSettled([loadPrices(), loadBills()]); showNotice("模型价格已保存。"); });
     bindProductForm("memory-search-form", loadMemory);
     for (const id of ["sync-form", "otlp-form", "tools-form"]) byID(id).addEventListener("input", () => { byID(id).dataset.dirty = "true"; });
-    bindProductForm("sync-form", async () => { const body = {}; for (const key of ["backend", "endpoint", "username", "password", "bucket", "region", "access_key", "secret_key", "session_token", "name"]) body[key] = byID("sync-" + key.replaceAll("_", "-")).value; await api("/admin/sync/config", { method: "PUT", body }); delete byID("sync-form").dataset.dirty; byID("sync-status").textContent = "同步设置已加密保存。"; for (const key of ["password", "access-key", "secret-key", "session-token"]) if (byID("sync-" + key).value) byID("sync-" + key).value = "********"; });
+    bindProductForm("sync-form", async () => { const body = {}; for (const key of ["backend", "endpoint", "username", "password", "bucket", "region", "access_key", "secret_key", "session_token", "owner", "repo", "branch", "token", "name"]) { const node = byID("sync-" + key.replaceAll("_", "-")); if (node) body[key] = node.value; } await api("/admin/sync/config", { method: "PUT", body }); delete byID("sync-form").dataset.dirty; byID("sync-status").textContent = "同步设置已加密保存。"; for (const key of ["password", "access-key", "secret-key", "session-token", "token"]) { const node = byID("sync-" + key); if (node && node.value) node.value = "********"; } });
     bindProductForm("sync-action-form", async (event) => { const action = event.submitter?.value || "push"; if (action === "pull" && !window.confirm("Pull 会用云端归档还原网关配置。已备份并继续？")) return; const passphrase = byID("sync-passphrase").value; try { await api("/admin/sync/" + action, { method: "POST", body: { passphrase } }); byID("sync-status").textContent = action === "pull" ? "云端配置已还原。" : "加密归档已上传。"; } finally { byID("sync-passphrase").value = ""; } });
     bindProductForm("otlp-form", async () => { await api("/admin/otlp", { method: "PUT", body: { enabled: byID("otlp-enabled").checked, endpoint: byID("otlp-endpoint").value, timeout_ms: 3000 } }); delete byID("otlp-form").dataset.dirty; byID("platform-status").textContent = "遥测设置已保存。"; });
     bindProductForm("tools-form", async () => { const sources = JSON.parse(byID("tools-sources").value); if (!Array.isArray(sources)) throw new Error("搜索来源必须是 JSON 数组。"); await api("/admin/tools/config", { method: "PUT", body: { sources } }); delete byID("tools-form").dataset.dirty; await productRead("tools", "/admin/tools/config", (v) => { byID("tools-sources").value = JSON.stringify(v.sources || [], null, 2); }); showNotice("搜索工具来源已保存。"); });
+    byID("sync-modelsdev-btn")?.addEventListener("click", () => { void runAction(byID("sync-modelsdev-btn"), async () => { const res = await api("/admin/presets/sync-modelsdev", { method: "POST", body: {} }); byID("modelsdev-status").textContent = `已同步 ${res.catalog_models || 0} 条目录，更新 ${res.models_updated || 0} 个模型与 ${res.prices_updated || 0} 条参考价。`; showNotice("models.dev 同步完成。"); }, "同步中…"); });
+    byID("refresh-routing-trace")?.addEventListener("click", () => { void runAction(byID("refresh-routing-trace"), loadRoutingTrace, "刷新中…"); });
+    byID("refresh-privacy-records")?.addEventListener("click", () => { void runAction(byID("refresh-privacy-records"), loadPrivacyRecords, "刷新中…"); });
+    byID("refresh-lan-btn")?.addEventListener("click", () => { void runAction(byID("refresh-lan-btn"), loadLANInfo, "刷新中…"); });
+    byID("platform-keepawake")?.addEventListener("change", (e) => { const enabled = e.target.checked; void api("/admin/platform/keepawake", { method: "POST", body: { enabled } }).then(() => showNotice(enabled ? "Keep Awake 已开启。" : "Keep Awake 已关闭。")).catch((err) => { e.target.checked = !enabled; showError(err); }); });
+    byID("platform-autostart")?.addEventListener("change", (e) => { const enabled = e.target.checked; void api("/admin/platform/autostart", { method: "POST", body: { enabled } }).then(() => showNotice(enabled ? "开机自启已启用。" : "开机自启已关闭。")).catch((err) => { e.target.checked = !enabled; showError(err); }); });
+    byID("platform-check-update")?.addEventListener("click", () => { void runAction(byID("platform-check-update"), async () => { const res = await request("/admin/platform/check-update"); byID("platform-update-status").textContent = res.update_available ? `发现新版本 ${res.latest_version}（当前 ${res.current_version}）` : `已是最新版本（${res.current_version || "dev"}）`; }, "检查中…"); });
+    byID("platform-agent-versions")?.addEventListener("click", () => { void runAction(byID("platform-agent-versions"), () => productRead("agent-versions", "/admin/agents/versions", (v) => { const items = extractList(v, ["data"]); productList("agent-versions-list", items, (a) => `${a.agent} · ${a.installed ? "已安装 " + (a.version || "") : "未安装"} · ${a.upgrade_command || ""}`); }), "检测中…"); });
   }
 
   function init() {
@@ -3048,11 +3089,24 @@
     const body = {
       name,
       description,
-        strategy: document.getElementById("routing-strategy").value,
-        affinity_mode: document.getElementById("routing-affinity").value,
+      strategy: document.getElementById("routing-strategy").value,
+      affinity_mode: document.getElementById("routing-affinity").value,
       enabled: ui.routingGroupEnabled.value === "true",
       members,
     };
+    const intentModel = (document.getElementById("routing-intent-model")?.value || "").trim();
+    if (intentModel) body.intent_model = intentModel;
+    const rawRules = (document.getElementById("routing-rules-json")?.value || "").trim();
+    if (rawRules) {
+      try {
+        const parsed = JSON.parse(rawRules);
+        if (!Array.isArray(parsed)) throw new Error("rules_not_array");
+        body.rules = parsed;
+      } catch {
+        showError(new ApiError("routing_rules_invalid", "条件规则必须是合法的 JSON 数组。"));
+        return;
+      }
+    }
 
     setButtonBusy(ui.routingGroupSubmit, true, "创建中…");
     try {

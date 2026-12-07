@@ -45,7 +45,13 @@ export async function verifyWorkbench(browser, origin) {
     "/admin/memory": [],
     "/admin/sync/config": {},
     "/admin/otlp": { enabled: false },
-    "/admin/tools/config": { sources: [] }
+    "/admin/tools/config": { sources: [] },
+    "/admin/routing/trace": { traces: [{ requested_model: "auto", selected_model: "fixture/small", strategy: "cheap", matched_rule: "code-intent", intent: "coding", affinity_hit: true, latency_ms: 42, status: "success" }] },
+    "/admin/privacy/records": { records: [{ key_id: "key_1", action: "mask", categories: ["email"], count: 1, masked_preview: "{\"text\":\"[REDACTED]\"}" }] },
+    "/admin/lan/info": { lan_enabled: false, primary_url: "http://127.0.0.1:19080", urls: ["http://127.0.0.1:19080"], snippets: {}, qr_svg: "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 21 21\" width=\"160\" height=\"160\"><rect width=\"21\" height=\"21\" fill=\"#fff\"/></svg>" },
+    "/admin/platform/status": { os: "windows", version: "0.1.0", autostart: { enabled: false }, keepawake: { enabled: false } },
+    "/admin/platform/check-update": { current_version: "0.1.0", latest_version: "0.2.0", update_available: true },
+    "/admin/agents/versions": { data: [{ agent: "claude-code", binary: "claude", installed: true, version: "2.1.0", upgrade_command: "npm i -g @anthropic-ai/claude-code@latest" }] }
   };
   await page.route("**/admin/**", async (route) => {
     const url = new URL(route.request().url());

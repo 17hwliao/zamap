@@ -24,6 +24,7 @@ import (
 	"agentmesh/internal/catalog"
 	"agentmesh/internal/library"
 	"agentmesh/internal/memory"
+	"agentmesh/internal/platform"
 	"agentmesh/internal/pricing"
 	"agentmesh/internal/searchmcp"
 	"agentmesh/internal/secrets"
@@ -76,9 +77,12 @@ type App struct {
 	closeOnce   sync.Once
 	memories    *memory.Store
 	prices      *pricing.Store
-	toolsMu     sync.Mutex
-	search      *searchmcp.Engine
-	platformMu  sync.Mutex
+	toolsMu       sync.Mutex
+	search        *searchmcp.Engine
+	platformMu    sync.Mutex
+	keepAwake     *platform.KeepAwakeController
+	autoStart     platform.AutoStartManager
+	versionRunner platform.VersionRunner
 }
 
 func Run(ctx context.Context, cfg Config) error {

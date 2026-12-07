@@ -36,6 +36,7 @@ func toolDefinitions() []toolDefinition {
 		makeTool("web_search", "Search configured web sources", map[string]string{"query": "string"}, "query"),
 		makeTool("web_fetch", "Fetch a public HTTP(S) page (1 MiB limit)", map[string]string{"url": "string"}, "url"),
 		makeTool("generate_image", "Generate an image through a configured model", map[string]string{"model": "string", "prompt": "string", "size": "string", "n": "integer", "response_format": "string"}, "model", "prompt"),
+		makeTool("generate_video", "Generate a video through a configured model", map[string]string{"model": "string", "prompt": "string", "duration": "integer", "aspect_ratio": "string", "resolution": "string"}, "model", "prompt"),
 		makeTool("memory_save", "Save or update shared local memory", map[string]string{"id": "string", "project": "string", "agent": "string", "content": "string", "tags": "array"}, "content"),
 		makeTool("memory_search", "Search shared local memory", map[string]string{"query": "string", "project": "string", "agent": "string", "limit": "integer"}),
 		makeTool("memory_delete", "Delete shared local memory by ID", map[string]string{"id": "string"}, "id"),
@@ -112,6 +113,34 @@ func (a *App) callTool(ctx context.Context, name string, raw json.RawMessage) (a
 		}
 		in.Model = model.Catalog.UpstreamID
 		return (mediamcp.Generator{Endpoint: p.BaseURL, APIKey: key}).Generate(ctx, in)
+	case "generate_video":
+		var in mediamcp.VideoRequest
+		if e := decodeArgs(raw, &in); e != nil {
+			return nil, e
+		}
+		snap := a.manager.Snapshot()
+		if snap == nil {
+			return nil, errors.New("video_model_unavailable")
+		}
+		model, ok := snap.Models[in.Model]
+		if !ok || !model.Catalog.Enabled || !model.Provider.Catalog.Enabled {
+			return nil, errors.New("video_model_unavailable")
+		}
+		if p, exists := identity.FromContext(ctx); exists {
+			key := snap.KeyByID[p.ID]
+			if !modelAllowed(key, in.Model) {
+				return nil, errors.New("model_forbidden")
+			}
+		}
+		if model.Provider.Catalog.Kind != "openai_compatible" && model.Provider.Catalog.Kind != "lmstudio" {
+			return nil, errors.New("video_provider_incompatible")
+		}
+		p, key, e := a.manager.providerMaterial(ctx, model.Catalog.ProviderID)
+		if e != nil {
+			return nil, e
+		}
+		in.Model = model.Catalog.UpstreamID
+		return (mediamcp.Generator{Endpoint: p.BaseURL, APIKey: key}).GenerateVideo(ctx, in)
 	case "memory_save":
 		var in struct {
 			ID      string   `json:"id"`

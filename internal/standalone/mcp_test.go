@@ -64,7 +64,7 @@ func TestMCPAuthenticationProtocolAndSharedMemory(t *testing.T) {
 		t.Fatal(init)
 	}
 	list := platformRPC(t, data.URL, key, "tools/list", nil)
-	if len(list["result"].(map[string]any)["tools"].([]any)) != 6 {
+	if len(list["result"].(map[string]any)["tools"].([]any)) != 7 {
 		t.Fatal(list)
 	}
 	saved := platformTool(t, data.URL, key, "memory_save", map[string]any{"content": "shared project fact", "project": "demo", "tags": []string{"fact"}})

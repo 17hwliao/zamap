@@ -3,6 +3,7 @@ package standalone
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"regexp"
 	"strings"
@@ -20,12 +21,14 @@ type RoutingMemberInput struct {
 }
 
 type RoutingGroupInput struct {
-	Name        string               `json:"name"`
-	Description string               `json:"description"`
-	Strategy    string               `json:"strategy"`
-	AffinityMode string              `json:"affinity_mode"`
-	Enabled     *bool                `json:"enabled,omitempty"`
-	Members     []RoutingMemberInput `json:"members"`
+	Name         string                `json:"name"`
+	Description  string                `json:"description"`
+	Strategy     string                `json:"strategy"`
+	AffinityMode string                `json:"affinity_mode"`
+	IntentModel  string                `json:"intent_model,omitempty"`
+	Rules        []catalog.RoutingRule `json:"rules,omitempty"`
+	Enabled      *bool                 `json:"enabled,omitempty"`
+	Members      []RoutingMemberInput  `json:"members"`
 }
 
 var groupNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
@@ -40,9 +43,11 @@ func (m *Manager) UpsertRoutingGroup(ctx context.Context, input RoutingGroupInpu
 		return catalog.RoutingGroup{}, err
 	}
 	knownModels := map[string]bool{}
+	knownPublic := map[string]bool{}
 	knownGroups := map[string]bool{}
 	for _, model := range data.Models {
 		knownModels[model.ID] = true
+		knownPublic[model.PublicID] = true
 		if model.PublicID == name {
 			return catalog.RoutingGroup{}, errors.New("routing_group_name_conflicts_with_model")
 		}
@@ -103,15 +108,43 @@ func (m *Manager) UpsertRoutingGroup(ctx context.Context, input RoutingGroupInpu
 		}
 		return catalog.RoutingGroup{}, errors.New("routing_group_member_invalid")
 	}
+	intentModel := strings.TrimSpace(input.IntentModel)
+	if intentModel != "" {
+		cleanIntent := strings.TrimPrefix(intentModel, "group/")
+		if !knownModels[cleanIntent] && !knownPublic[cleanIntent] && !knownGroups[cleanIntent] {
+			return catalog.RoutingGroup{}, errors.New("routing_group_intent_model_invalid")
+		}
+	}
+	rules := make([]catalog.RoutingRule, 0, len(input.Rules))
+	for _, rule := range input.Rules {
+		rule.Name = strings.TrimSpace(rule.Name)
+		rule.AgentID = strings.TrimSpace(rule.AgentID)
+		rule.Intent = strings.TrimSpace(rule.Intent)
+		rule.Target = strings.TrimSpace(rule.Target)
+		if rule.Target == "" {
+			return catalog.RoutingGroup{}, errors.New("routing_group_rule_target_required")
+		}
+		cleanTarget := strings.TrimPrefix(rule.Target, "group/")
+		if !knownModels[cleanTarget] && !knownPublic[cleanTarget] && !knownGroups[cleanTarget] && cleanTarget != name {
+			return catalog.RoutingGroup{}, errors.New("routing_group_rule_target_invalid")
+		}
+		rules = append(rules, rule)
+	}
+	rulesJSONBytes, err := json.Marshal(rules)
+	if err != nil {
+		return catalog.RoutingGroup{}, err
+	}
+	rulesJSON := string(rulesJSONBytes)
 	enabled := true
 	if input.Enabled != nil {
 		enabled = *input.Enabled
 	}
 	err = m.mutate(ctx, func(ctx context.Context, tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO routing_groups(name,description,strategy,affinity_mode,enabled)
-			VALUES(?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET description=excluded.description,
-			strategy=excluded.strategy,affinity_mode=excluded.affinity_mode,enabled=excluded.enabled`,
-			name, input.Description, strategy, affinity, boolIntForSQL(enabled)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO routing_groups(name,description,strategy,affinity_mode,rules_json,intent_model,enabled)
+			VALUES(?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET description=excluded.description,
+			strategy=excluded.strategy,affinity_mode=excluded.affinity_mode,rules_json=excluded.rules_json,
+			intent_model=excluded.intent_model,enabled=excluded.enabled`,
+			name, input.Description, strategy, affinity, rulesJSON, intentModel, boolIntForSQL(enabled)); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `DELETE FROM routing_members WHERE group_name=?`, name); err != nil {
@@ -131,7 +164,8 @@ func (m *Manager) UpsertRoutingGroup(ctx context.Context, input RoutingGroupInpu
 	}
 	return catalog.RoutingGroup{
 		Name: name, Description: input.Description, Strategy: strategy,
-		AffinityMode: affinity, Enabled: enabled, Members: members,
+		AffinityMode: affinity, IntentModel: intentModel, Rules: rules,
+		Enabled: enabled, Members: members,
 	}, nil
 }
 
@@ -141,7 +175,8 @@ func normalizeRoutingStrategy(value string) (string, error) {
 		return router.ModeOrder, nil
 	}
 	switch value {
-	case router.ModeOrder, router.ModeRotate, router.ModeUsage, router.ModeWeight, router.ModeSmart, router.ModePace:
+	case router.ModeOrder, router.ModeRotate, router.ModeUsage, router.ModeWeight, router.ModeSmart, router.ModePace,
+		router.ModeFree, router.ModeFast, router.ModeCheap, router.ModeExpiring, router.ModeFit:
 		return value, nil
 	default:
 		return "", errors.New("routing_group_strategy_invalid")

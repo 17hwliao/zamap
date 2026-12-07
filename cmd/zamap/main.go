@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"agentmesh/internal/agentconfig"
+	"agentmesh/internal/platform"
 	"agentmesh/internal/presets"
 	"agentmesh/internal/standalone"
 )
@@ -51,6 +52,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runPresets(args[1:], stdout, stderr)
 	case "search", "tool", "sync":
 		return runPlatform(args[0], args[1:], stdout, stderr)
+	case "update":
+		return runUpdate(args[1:], stdout, stderr)
+	case "autostart":
+		return runAutoStart(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		printUsage(stdout)
 		return 0
@@ -77,12 +82,14 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w)
 	fmt.Fprintln(w, "Usage:")
 	fmt.Fprintln(w, "  zamap [serve] [flags]                       Start the local gateway and admin workbench")
-	fmt.Fprintln(w, "  zamap agents [list|preview|connect|drift|disconnect|rollback]  Manage local AI-agent configs")
+	fmt.Fprintln(w, "  zamap agents [list|versions|preview|connect|drift|disconnect|rollback]  Manage local AI-agent configs")
 	fmt.Fprintln(w, "  zamap save <name>                           Save all connected agents as a named profile")
 	fmt.Fprintln(w, "  zamap use <name>                            Switch all agents to a saved profile")
 	fmt.Fprintln(w, "  zamap profiles [list|delete]                Manage saved profiles")
 	fmt.Fprintln(w, "  zamap presets                               List all 44+ built-in provider presets")
 	fmt.Fprintln(w, "  zamap version                               Show version information")
+	fmt.Fprintln(w, "  zamap update --check                        Check GitHub Releases for a newer Zamap version")
+	fmt.Fprintln(w, "  zamap autostart enable|disable|status       Manage OS login autostart")
 	fmt.Fprintln(w, "  zamap <agent-or-alias> <model> [flags]        Connect an agent to a model")
 	fmt.Fprintln(w, "  zamap provider add <preset> <api-key> | list | import --from claude-code|opencode|link")
 	fmt.Fprintln(w, "  zamap group add <name> --models m1,m2 [--strategy smart] [--affinity auto] | list")
@@ -232,6 +239,35 @@ func runAgents(args []string, stdout, stderr io.Writer) int {
 	}
 	env := agentconfig.DefaultEnv()
 	switch sub {
+	case "versions":
+		fs := flag.NewFlagSet("zamap agents versions", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		asJSON := fs.Bool("json", false, "output JSON")
+		if err := fs.Parse(rest); err != nil {
+			if err == flag.ErrHelp {
+				return 0
+			}
+			return 2
+		}
+		items := platform.ScanAgentCLIVersions(context.Background(), nil)
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(items)
+			return 0
+		}
+		for _, it := range items {
+			state := "not-installed"
+			ver := "-"
+			if it.Installed {
+				state = "installed"
+				if it.Version != "" {
+					ver = it.Version
+				}
+			}
+			fmt.Fprintf(stdout, "%-14s %-13s version=%-14s upgrade: %s\n", it.Agent, state, ver, it.UpgradeCommand)
+		}
+		return 0
 	case "list":
 		fs := flag.NewFlagSet("zamap agents list", flag.ContinueOnError)
 		fs.SetOutput(stderr)
@@ -464,5 +500,87 @@ func runPresets(args []string, stdout, stderr io.Writer) int {
 	for _, p := range items {
 		fmt.Fprintf(stdout, "%-18s %-12s %-18s %s\n", p.Slug, p.Category, p.Kind, p.BaseURL)
 	}
+	return 0
+}
+
+func runUpdate(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("zamap update", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	check := fs.Bool("check", true, "check for latest release without modifying binary")
+	endpoint := fs.String("url", platform.DefaultReleaseEndpoint, "GitHub releases API endpoint")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	if !*check {
+		fmt.Fprintln(stderr, "zamap update currently supports --check mode; download verified release from release_url")
+		return 2
+	}
+	res, err := platform.CheckUpdate(context.Background(), version, *endpoint, nil)
+	if err != nil {
+		fmt.Fprintf(stderr, "zamap update check failed: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(res)
+		return 0
+	}
+	if res.UpdateAvailable {
+		fmt.Fprintf(stdout, "Update available: %s -> %s (%s)\n", res.CurrentVersion, res.LatestVersion, res.ReleaseURL)
+	} else {
+		fmt.Fprintf(stdout, "Zamap is up to date (%s)\n", res.CurrentVersion)
+	}
+	return 0
+}
+
+func runAutoStart(args []string, stdout, stderr io.Writer) int {
+	sub := "status"
+	rest := args
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub = args[0]
+		rest = args[1:]
+	}
+	fs := flag.NewFlagSet("zamap autostart", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	targetDir := fs.String("dir", "", "override autostart directory")
+	asJSON := fs.Bool("json", false, "output JSON")
+	if err := fs.Parse(rest); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	mgr := platform.AutoStartManager{TargetDir: *targetDir}
+	var (
+		st  platform.AutoStartStatus
+		err error
+	)
+	switch sub {
+	case "enable":
+		st, err = mgr.Enable()
+	case "disable":
+		st, err = mgr.Disable()
+	case "status":
+		st, err = mgr.Status()
+	default:
+		fmt.Fprintf(stderr, "unknown autostart subcommand %q (expected: enable, disable, status)\n", sub)
+		return 2
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "zamap autostart failed: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(st)
+		return 0
+	}
+	fmt.Fprintf(stdout, "autostart=%t os=%s path=%s\n", st.Enabled, st.OS, st.TargetPath)
 	return 0
 }

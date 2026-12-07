@@ -13,6 +13,7 @@ import (
 	"agentmesh/internal/memory"
 	"agentmesh/internal/otlp"
 	"agentmesh/internal/pricing"
+	"agentmesh/internal/provider"
 	"agentmesh/internal/searchmcp"
 )
 
@@ -90,16 +91,42 @@ type SyncConfig struct {
 	AccessKey    string `json:"access_key,omitempty"`
 	SecretKey    string `json:"secret_key,omitempty"`
 	SessionToken string `json:"session_token,omitempty"`
+	Owner        string `json:"owner,omitempty"`
+	Repo         string `json:"repo,omitempty"`
+	Branch       string `json:"branch,omitempty"`
+	PathPrefix   string `json:"path_prefix,omitempty"`
+	Token        string `json:"token,omitempty"`
 	Name         string `json:"name"`
 }
 
 func (c SyncConfig) backend() (cloudsync.Backend, error) {
+	if c.Name == "" || !strings.HasSuffix(c.Name, ".zmb") || strings.ContainsAny(c.Name, "/\\\x00") || len(c.Name) > 256 {
+		return nil, errors.New("sync_name_invalid")
+	}
+	if c.Backend == "github" {
+		endpoint := strings.TrimSpace(c.Endpoint)
+		if endpoint == "" {
+			endpoint = cloudsync.DefaultGitHubAPIBase
+		}
+		u, e := url.Parse(endpoint)
+		if e != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, errors.New("sync_endpoint_invalid")
+		}
+		if strings.TrimSpace(c.Owner) == "" || strings.TrimSpace(c.Repo) == "" || strings.TrimSpace(c.Token) == "" {
+			return nil, errors.New("sync_github_config_invalid")
+		}
+		return &cloudsync.GitHubBackend{
+			APIBase:    endpoint,
+			Owner:      c.Owner,
+			Repo:       c.Repo,
+			Branch:     c.Branch,
+			PathPrefix: c.PathPrefix,
+			Token:      c.Token,
+		}, nil
+	}
 	u, e := url.Parse(c.Endpoint)
 	if e != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("sync_endpoint_invalid")
-	}
-	if c.Name == "" || !strings.HasSuffix(c.Name, ".zmb") || strings.ContainsAny(c.Name, "/\\\x00") || len(c.Name) > 256 {
-		return nil, errors.New("sync_name_invalid")
 	}
 	switch c.Backend {
 	case "webdav":
@@ -239,6 +266,24 @@ func (s *adminService) handlePlatform(w http.ResponseWriter, r *http.Request) {
 		var out any
 		var err error
 		switch r.URL.Path {
+		case "/admin/memory/distill":
+			if r.Method != http.MethodPost {
+				writeError(w, 405, "method_not_allowed")
+				return
+			}
+			var in struct {
+				Transcript string `json:"transcript"`
+				Model      string `json:"model"`
+				Project    string `json:"project"`
+				Agent      string `json:"agent"`
+			}
+			if decodeJSON(r, &in) != nil {
+				err = errors.New("memory_distill_invalid")
+			} else {
+				var saved []memory.Memory
+				saved, err = a.distillMemories(ctx, in.Transcript, in.Model, in.Project, in.Agent)
+				out = map[string]any{"saved": saved, "count": len(saved)}
+			}
 		case "/admin/memory":
 			switch r.Method {
 			case http.MethodGet:
@@ -368,6 +413,7 @@ func (s *adminService) handlePlatform(w http.ResponseWriter, r *http.Request) {
 				c.SecretKey = mask(c.SecretKey)
 				c.SessionToken = mask(c.SessionToken)
 				c.AccessKey = mask(c.AccessKey)
+				c.Token = mask(c.Token)
 				out = c
 			case http.MethodPut:
 				var c, old SyncConfig
@@ -385,6 +431,9 @@ func (s *adminService) handlePlatform(w http.ResponseWriter, r *http.Request) {
 					}
 					if c.SessionToken == credentialMask {
 						c.SessionToken = old.SessionToken
+					}
+					if c.Token == credentialMask {
+						c.Token = old.Token
 					}
 					_, err = c.backend()
 					if err == nil {
@@ -422,4 +471,45 @@ func (s *adminService) handlePlatform(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSON(w, 200, out)
 	}, true)
+}
+
+func (a *App) distillMemories(ctx context.Context, transcript, modelName, project, agent string) ([]memory.Memory, error) {
+	snap := a.manager.Snapshot()
+	if snap == nil {
+		return nil, errors.New("snapshot_unavailable")
+	}
+	var target ModelView
+	found := false
+	if strings.TrimSpace(modelName) != "" {
+		if models := snap.routeModels(strings.TrimSpace(modelName)); len(models) > 0 {
+			target, found = models[0], true
+		}
+	} else if len(snap.ModelList) > 0 {
+		if view, ok := snap.Models[snap.ModelList[0]]; ok && view.Provider.Adapter != nil {
+			target, found = view, true
+		}
+	}
+	if !found || target.Provider.Adapter == nil {
+		return nil, errors.New("memory_distill_model_unavailable")
+	}
+	if strings.TrimSpace(agent) == "" {
+		agent = "distill"
+	}
+	return a.memories.Distill(ctx, transcript, project, agent, func(callCtx context.Context, prompt string) (string, error) {
+		var sb strings.Builder
+		err := target.Provider.Adapter.Stream(callCtx, provider.ChatRequest{
+			Model: target.Catalog.PublicID,
+			Messages: []provider.Message{
+				{Role: "user", Content: prompt},
+			},
+			MaxTokens: 1024,
+		}, func(chunk provider.Chunk) error {
+			sb.WriteString(chunk.Delta)
+			return nil
+		})
+		if err != nil {
+			return "", err
+		}
+		return sb.String(), nil
+	})
 }
