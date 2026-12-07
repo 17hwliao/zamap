@@ -1,163 +1,142 @@
-﻿# Zamap
+﻿<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/mark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/mark-light.svg">
+    <img src="assets/mark-light.svg" alt="Zamap" width="112">
+  </picture>
+</p>
 
-**本机 AI Agent 网关与统一工作台。** 一个纯 Go 单文件程序，把 Agent 配置、模型服务商、路由、用量、共享资产与加密备份放在一起。运行时无需 MySQL、Redis、Node.js、Docker、CGO 或 WebView。
+<h1 align="center">Zamap</h1>
 
-Zamap 基于 AgentMesh 网关发展，Go module 保持 `agentmesh` 以兼容现有包。默认入口是 `cmd/zamap`；原有 `cmd/api` 与部署文档面向独立服务端模式。
+<p align="center"><strong>纯 Go 单文件本机 AI-Agent 统一网关与控制面工作台。</strong></p>
 
-```text
-103+ Agent / Plugin Agent / CLI / TUI / 浏览器
-                  │
-     本机管理面 127.0.0.1:18081
-       会话 + CSRF + Origin/Host 校验
-                  │
- SQLite 目录 + 加密凭据 → 不可变路由快照
-                  │
-     网关数据面 127.0.0.1:18080
- 四协议转换 / 路由 / 配额 / 隐私 / 中间件
-                  │
-      API Provider / Ollama / LM Studio
-```
+<p align="center">面向多 Agent 开发者与单机工作流：用不可变快照路由、四协议互转、103+ 客户端无损配置管理与本地加密存储，统一编排模型服务商、路由策略、共享资产与内置 MCP 工具。</p>
+
+<p align="center">
+  <a href="#能力"><img alt="Agents" src="https://img.shields.io/badge/Agents-103%2B-e63946?style=flat&amp;labelColor=080b11" /></a>
+  <a href="#能力"><img alt="Protocols" src="https://img.shields.io/badge/Protocols-4-e63946?style=flat&amp;labelColor=080b11" /></a>
+  <a href="#快速开始"><img alt="Go" src="https://img.shields.io/badge/Go-1.26%2B-e63946?style=flat&amp;labelColor=080b11" /></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--only-e63946?style=flat&amp;labelColor=080b11" /></a>
+</p>
+
+<p align="center">
+  <a href="#能力">能力</a> &nbsp;·&nbsp;
+  <a href="#快速开始">快速开始</a> &nbsp;·&nbsp;
+  <a href="#使用边界">使用边界</a> &nbsp;·&nbsp;
+  <a href="#阅读路径">阅读路径</a> &nbsp;·&nbsp;
+  <a href="#验证">验证</a> &nbsp;·&nbsp;
+  <a href="#维护">维护</a> &nbsp;·&nbsp;
+  <a href="#许可">许可</a>
+</p>
+
+---
+
+Zamap 不试图做公网多租户商业中转，也不在默认路径中抓取浏览器 Cookie、系统钥匙串或引入第三方 JS/Bun 运行时。它只固定一件事：在单机零外部服务依赖（无 MySQL、Redis、Node.js、Docker、CGO）的前提下，把本机所有 AI-Agent、模型服务商、路由策略、隐私脱敏、资源库与加密备份收拢到同一个可验证的控制面与数据面中。
+
+| 控制面可信 | 协议与 Agent 统一 | 零依赖单文件 |
+| :--- | :--- | :--- |
+| 控制面写 SQLite 并构建不可变 `Snapshot`，数据面热路径只读；凭据 AES-256-GCM 加密，管理面始终强制 loopback + CSRF/同源校验。 | 同时提供 OpenAI Chat、Responses、Anthropic Messages 与 Gemini 四协议互转，内置 103+ Agent 无损局部改写、Drift 漂移检测与精准回滚。 | 纯 Go 编译为单个可执行文件，自带 CLI、8 面板终端 TUI 与 12 页黑红 Neon Web 工作台，无需独立前端构建链。 |
+
+---
+
+## 能力
+
+| 模块 | 路径 | 解决的问题 | 当前状态 |
+| :--- | :--- | :--- | :--- |
+| **四协议网关** | [internal/standalone](internal/standalone) · [internal/provider/gemini](internal/provider/gemini) | OpenAI Chat / Responses（含 Codex 扩展）/ Anthropic Messages / Gemini 原生四协议接入、流式与工具调用双向转换 | 已实现 |
+| **103+ Agent 接入** | [internal/agentconfig](internal/agentconfig) | JSON / JSONC（保留注释）/ TOML / YAML / `.env` 局部改写、备份账本、`Drift` 检测、`Disconnect` 还原、Profiles、声明式 Plugin Agent、异步 WSL 发现 | 已实现 |
+| **供应商预设与导入** | [internal/presets](internal/presets) | 44+ 厂商预设、`models.dev` 元数据缓存同步、Claude Code / OpenCode / Codex / CC Switch / Alma / `zamap://import` 导入、Provider 级独立 HTTP/SOCKS5 代理 | 已实现 |
+| **高级路由与追踪** | [internal/router](internal/router) · [routing_trace.go](internal/standalone/routing_trace.go) | 11 种路由策略（`order`/`rotate`/`usage`/`weight`/`smart`/`pace`/`free`/`fast`/`cheap`/`expiring`/`fit`）、嵌套组环检测、5 种 Prompt-Cache 亲和、小模型 Intent Routing、实时 Trace | 已实现 |
+| **资源库 Library** | [internal/library](internal/library) | `instruction` / `mcp_server`（自动注入 `DO_NOT_TRACK=1`）/ `skill` / `subagent` 全局与 Per-Project 托管写入、diff 预览与精准回滚 | 已实现 |
+| **中间件与隐私脱敏** | [middleware.go](internal/standalone/middleware.go) · [privacy.go](internal/standalone/privacy.go) | 五大 Go 原生中间件（`model-map`/`system-prompt`/`param-override`/`word-guard`/`think-tags`）；规则脱敏（`mask`/`warn`/`block`）、Never-Mask、Per-Key Profile、四协议跨 SSE 还原与内存态上游对照记录 | 已实现 |
+| **统一内置 MCP** | [mcp.go](internal/standalone/mcp.go) · [internal/searchmcp](internal/searchmcp) · [internal/mediamcp](internal/mediamcp) · [internal/memory](internal/memory) | `POST /mcp`（JSON-RPC 2.0）挂载 7 工具：12 源 `web_search`、SSRF 防护 `web_fetch`、`generate_image`、`generate_video`、SQLite 共享记忆与对话自动提炼 `memory/distill` | 已实现 |
+| **账单、会话与 OTLP** | [internal/pricing](internal/pricing) · [internal/agentsessions](internal/agentsessions) · [internal/otlp](internal/otlp) | 8 厂商参考价与自定义定价（USD/CNY）、按 Key/Provider/Model 账单、7 Agent 只读会话索引与估算成本、异步 OTLP/HTTP JSON 导出 | 已实现 |
+| **加密备份与云同步** | [backup_archive.go](internal/standalone/backup_archive.go) · [internal/cloudsync](internal/cloudsync) · [lan_info.go](internal/standalone/lan_info.go) | `.zmb`（PBKDF2-HMAC-SHA256 + AES-256-GCM + SHA-256 manifest）归档、WebDAV / S3（纯标准库 SigV4）/ 加密 GitHub 同步、显式 `--allow-lan` 与纯 Go LAN SVG 二维码 | 已实现 |
+| **平台、CLI、TUI 与 Web** | [cmd/zamap](cmd/zamap) · [internal/tui](internal/tui) · [internal/platform](internal/platform) · [ui](internal/standalone/ui) | 快捷 `<agent> <model>` CLI、安全 `uninstall`、8 面板 ANSI TUI、12 页黑红 Neon Web 工作台、开机自启 / Keep Awake / 自更新校验 / Agent CLI 版本扫描 | 已实现 |
+| **实验性订阅框架** | [internal/subscription](internal/subscription) | 默认关闭、强制 `local-only` 的多账号池、singleflight 刷新、冷却与 Daily Warm-up 窗口调度框架（不含真实厂商登录态抓取） | 框架就绪 |
+
+模块边界说明：
+- **控制面与数据面严格隔离**：配置变更仅经由 `127.0.0.1:18081` 管理面写 SQLite 并原子切换 `Snapshot`；`--allow-lan` 只放开数据面，绝不暴露管理面或订阅路由。
+- **失败边界明确**：网关中间件与 OTLP 导出采用 fail-open（不阻塞业务请求）；隐私脱敏一旦开启则采用 fail-closed（异常时受控拒绝，绝不静默明文透传）。
+- **兼容保留**：Go module 保持 `agentmesh` 以兼容既有内部包；独立单机默认入口为 `cmd/zamap`，原 `cmd/api` 保留给独立服务端模式。
+
+---
 
 ## 快速开始
 
-使用与 [go.mod](go.mod) 匹配的 Go 工具链（当前 Go 1.26.11），在仓库根目录执行：
-
-```sh
-go build -o zamap ./cmd/zamap
-./zamap version
-./zamap serve
-```
-
-Windows 可构建 `zamap.exe` 后运行 `./zamap.exe serve`。启动输出管理地址与首次创建的本机 API Key。访问 `http://127.0.0.1:18081/admin/`，添加服务商、发现并启用模型，再连接 Agent。
-
-默认数据目录 `~/.zamap`，可通过 `ZAMAP_DATA_DIR` 或 `serve --data-dir <path>` 更改。端口由 `--addr` / `--admin-addr` 指定。保管主密钥与备份；API Key、同步凭据在本地加密存储。
-
-## CLI
-
-管理运行中网关的命令支持 `--admin-url http://127.0.0.1:18081`，自动建立本机会话。若启用 `--require-admin-token`，通过 `ZAMAP_ADMIN_TOKEN` 或 `--admin-token-env <name>` 提供管理员令牌。
-
-```sh
-zamap provider list
-zamap provider add deepseek <api-key>
-zamap provider import --from claude-code --file /path/to/settings.json
-zamap provider import --from opencode --file /path/to/opencode.json
-zamap provider import --from link --link 'zamap://import?slug=example&base_url=https%3A%2F%2Fexample.com%2Fv1'
-zamap group add fast --models deepseek/deepseek-chat,group/fallback --strategy smart --affinity session
-zamap group list
-zamap quota
-zamap bills --currency CNY
-zamap web
-zamap tui
-zamap tui --once --admin-url http://127.0.0.1:18081
-```
-
-Provider 导入只读源文件，写入本机目录，不发起付费聊天。链接与命令行 API Key 可能包含敏感信息，避免放入共享终端历史。`web` 输出工作台 URL。
-
-连接 Agent 时设置 `ZAMAP_API_KEY` 为已有网关 Key，或传 `--api-key`：
-
-```sh
-zamap claude deepseek/deepseek-chat
-zamap codex group/fast --api-key <local-api-key>
-zamap agents preview --agent claude-code --model deepseek/deepseek-chat
-zamap agents connect --agent claude-code --model deepseek/deepseek-chat
-zamap agents drift --agent claude-code
-zamap agents disconnect --agent claude-code
-zamap save work
-zamap profiles list
-zamap use work
-zamap profiles delete work
-```
-
-快捷别名：`claude → claude-code`、`gemini → gemini-cli`、`vscode → vscode-chat`、`cursor → cursor-cli`、`kimi → kimi-code`、`qwen → qwen-code`、`minimax → minimax-code`。完整 ID 与支持级别见 `zamap agents list --json`。103+ 适配器覆盖不同支持级别，只读适配器不会伪装为可写。连接前备份、写入后验证；Drift 标记外部修改，Disconnect 恢复首次连接前配置。Profiles 保存模型方案，不保存明文 API Key，切换时可提供 `ZAMAP_API_KEY` / `--api-key`。
-
-## TUI 与 Web 工作台
-
-TUI 使用标准库 ANSI 渲染与原生终端输入，支持 Windows、Linux、macOS。`1–8`、Tab、左右键切换 Overview、Agents、Providers、Groups、Usage & Bills、Sessions、Library、Sync & MCP；上下键选择，`/` 搜索，`r` 刷新，`q` / Ctrl+C 退出。每 5 秒刷新当前面板；非 TTY 或 `--once` 输出全部面板快照。读取失败保留旧数据并显示错误。
-
-Web 无需前端构建，提供 12 个页面：
-
-| 页面 | 可用操作 |
-| --- | --- |
-| Agents | 检测到 / 全部适配器、搜索、配置预览与写入、Drift、Disconnect、Profiles 保存/切换/删除 |
-| 服务商 | 44+ 预设填充、链接预览/确认导入、发现与启用模型、连接测试 |
-| 模型与路由组 | 模型启停、能力设置、成员权重/优先级、嵌套组、六种策略、五种亲和模式 |
-| 资源库 | instruction、mcp_server、skill、subagent 的创建、编辑、预览、应用、回滚与删除 |
-| 用量 | 请求/token、冷却状态、USD/CNY 估算账单、自定义模型与缓存价格 |
-| 会话 | 本机会话搜索、来源筛选、恢复命令，支持扩展和 WSL 来源 |
-| 本机资源 | Agent/本地模型发现、Memory 搜索、MCP 地址、WebDAV/S3 配置与 Push/Pull、OTLP 开关 |
-| 隐私、插件与接入 Key | 脱敏规则与测试、请求中间件、独立客户端 Key 和限额 |
-
-黑红 Neon 界面采用像素网格覆盖→交换→揭示切屏，按钮共享可关闭的轻触声。支持键盘、窄屏、减少动态效果与同源 CSP。
-
-## 网关与路由
-
-支持 OpenAI Chat Completions、Responses、Anthropic Messages 和 Gemini 请求转换及流式交互。公开模型 ID 为 `<provider>/<model>`，路由组为 `group/<name>`。策略：`order`、`rotate`、`usage`、`weight`、`smart`、`pace`；亲和模式：`auto`、`session`、`turn`、`off`、`strict`。支持嵌套组、失败冷却、每 Key 配额、全局并发/请求体/IP 限制。
-
-五类中间件覆盖模型映射、系统提示、思考预算、工具结果压缩与上下文规则。能力受上游模型与协议支持范围约束，转换不保证各厂商语义相同。
-
-## MCP 与共享记忆
-
-`POST http://127.0.0.1:18080/mcp` 提供 JSON-RPC，使用已有网关 Key 做 Bearer 认证。六个工具：`web_search`、`web_fetch`、`generate_image`、`memory_save`、`memory_search`、`memory_delete`。图片生成使用显式配置的模型，可能产生费用；网页抓取受大小与网络目标安全限制。
-
-```sh
-zamap search 'query'
-zamap tool memory_search '{"query":"project"}'
-```
-
-搜索源支持 Tavily、Brave、Exa、Firecrawl、Jina、SearXNG、自定义接口与 Key 轮换。工作台搜索源设置格式如下；仅在调用搜索工具时访问所配置服务：
-
-```json
-[{"kind":"searxng","endpoint":"http://127.0.0.1:8888/search","strategy":"order"}]
-```
-
-## 隐私、账单与同步
-
-隐私增强默认关闭，可选择脱敏或阻止，并支持 SSE 占位恢复；它不是操作系统沙箱或完整 DLP。价格按百万 token 配置，可覆盖输入、输出、缓存读/写。账单为估算，未定价请求明确标识；CNY 使用固定估算汇率，不代表实际汇率或发票。OTLP 默认关闭，仅导出限定运行指标，不发送提示词、凭据或 Memory 正文。
-
-WebDAV/S3 存储加密 `.zmb` 归档。设置在本机加密保存；归档密码只用于本次操作，不写浏览器存储。Pull 会还原网关配置，请先备份。
-
-```sh
-zamap sync push
-zamap sync pull
-zamap serve --backup-file backup.zmb --backup-passphrase-env ZAMAP_BACKUP_PASSPHRASE
-zamap serve --restore-file backup.zmb --backup-passphrase-env ZAMAP_BACKUP_PASSPHRASE
-```
-
-## 实验性订阅桥接
-
-`--enable-subscription-adapters` 默认 **false**。开启仅启用 `internal/subscription` 框架，不会自动导入订阅、读取浏览器 Cookie 或系统凭据；当前没有内置真实订阅厂商适配器。接入者须确认服务条款，显式注册一个账号一个 Provider 的刷新、撤销与调用回调。
-
-账号池支持多账号元数据、刷新 singleflight、撤销、401/429 冷却与 `POST /subscription/<account-id>` 桥接。必须同时使用 local Key 和 loopback 来源，拒绝应用 Key、局域网与公网。Daily Warm-up 在本机时间 09:00–10:00 每天检查一次已注册账号的 token，不发起模型生成；支持注入时钟。账号池在进程内，重启后需重新登记。
-
-边界见 [本机资源与隐私设计](docs/S3.5-local-host-privacy.zh-CN.md)。管理面始终 loopback；`--allow-lan` 仅放开数据面，不放开订阅桥接。公网共享、账号共享服务与凭据抓取不属于产品能力。
-
-## 还原与卸载
-
-先停止 Zamap，再检查还原计划：
-
-```sh
-zamap uninstall --dry-run
-zamap uninstall
-zamap uninstall --purge
-```
-
-按 `applied.json` 对已连接 Agent 执行 Disconnect，兼容历史 Web 与 CLI 两处账本。任一还原失败会停止并保留数据。默认保留数据目录，显式 `--purge` 才删除。最后手动删除已停止的单文件。本构建不安装服务、启动项、安装器或 Windows 卸载登记；自行添加的系统启动项需移除。
-
-## 跨平台构建与验证
+前置依赖：与 [go.mod](go.mod) 匹配的 Go 工具链（Go 1.26+）。默认数据目录为 `~/.zamap`（可通过 `ZAMAP_DATA_DIR` 或 `--data-dir` 覆盖），首次启动仅写入本机数据目录与加密主密钥，不会主动修改任何 Agent 配置文件。
 
 ```powershell
+# 1. 源码构建单文件二进制并启动（数据面 127.0.0.1:18080，管理台 127.0.0.1:18081/admin/）
+go build -o zamap.exe ./cmd/zamap
+./zamap.exe serve
+
+# 2. 先预览再写入 Agent 配置（自动备份至 agent-backups/，绝不静默覆盖）
+./zamap.exe agents preview --agent claude-code --model deepseek/deepseek-chat
+./zamap.exe agents connect --agent claude-code --model deepseek/deepseek-chat
+./zamap.exe agents drift --agent claude-code
+
+# 3. Profiles 一键保存与切换，以及快捷切模型（支持 claude/gemini/vscode/cursor/kimi/qwen/minimax 别名）
+./zamap.exe save work
+./zamap.exe use work
+./zamap.exe claude deepseek/deepseek-chat
+
+# 4. 打开终端 8 面板 TUI、查看 44+ 预设与账单
+./zamap.exe tui
+./zamap.exe presets
+./zamap.exe bills --currency CNY
+
+# 5. 安全卸载前先干跑核对还原计划（默认保留数据目录，显式 --purge 才删除）
+./zamap.exe uninstall --dry-run
+./zamap.exe uninstall
+```
+
+跨平台纯 Go 单文件构建（CGO 禁用，产物输出到 `dist/` 且不入库）：
+
+```powershell
+# Windows / macOS / Linux × amd64 / arm64 六目标构建
 ./scripts/build-zamap.ps1 -Version 0.1.0
-# 可选：-Targets windows/amd64,linux/arm64
 ```
 
 ```sh
+# POSIX 环境构建
 sh scripts/build-zamap.sh 0.1.0
-# 可选：sh scripts/build-zamap.sh 0.1.0 linux/amd64
 ```
 
-默认构建 Windows/macOS/Linux 的 amd64 与 arm64 单文件到 `dist/`，CGO 禁用，通过 `-X main.version=...` 注入版本。`dist/` 不入库。交叉编译成功不代表各目标设备已实测。
+> **当前分发形态**：项目当前采用**源码分发**，尚未发布 GitHub Releases 预编译安装包或远端版本 Tag。
 
-```sh
+---
+
+## 使用边界
+
+| 场景 | 使用方式与边界说明 |
+| :--- | :--- |
+| **本机单机开发（默认）** | 直接运行 `zamap serve`，数据面与管理面均绑定 `127.0.0.1`；工作台自动建立本机会话并校验 Origin 与 CSRF。 |
+| **局域网设备共享** | 显式传入 `--allow-lan --addr <RFC1918-IP>:18080` 并为客户端创建独立设备 Key 与限额；管理面始终保持 loopback。 |
+| **隐私脱敏与上游对照** | 默认关闭；开启后仅在内存中替换占位符并保存最近 100 条不含原明文的占位符对照记录。它不是操作系统沙箱或完整企业 DLP。 |
+| **实验性订阅桥接** | `--enable-subscription-adapters` 默认 `false`；当前只提供账号池与 Daily Warm-up 框架，不含真实第三方登录态抓取或账号共享能力。 |
+| **账单与参考定价** | 价格表与固定 USD/CNY 汇率仅用于本地成本估算，未定价模型明确标注，不作为正式财务发票依据。 |
+| **交叉编译与实机范围** | 六平台二进制已完成交叉编译验证，但自动测试运行在 Windows loopback/mock 环境，不宣称已完成全部目标操作系统实机测试或真实付费上游联调。 |
+
+---
+
+## 阅读路径
+
+| 主题 | 入口 |
+| :--- | :--- |
+| 路线图与功能对照 | [Zamap 全量路线图](docs/ZAMAP-ROADMAP-AND-TASKS.zh-CN.md) · [Magpie 功能对照](docs/magpie-feature-parity.zh-CN.md) · [中转路线图](docs/RELAY-ROADMAP.zh-CN.md) |
+| 架构与核心设计 | [单机控制面设计](docs/standalone-control-plane.zh-CN.md) · [本机资源与隐私设计](docs/S3.5-local-host-privacy.zh-CN.md) · [平台工具与 MCP 说明](docs/zamap-platform-tools.md) |
+| 阶段验收记录 | [验收索引](docs/acceptance/README.md) · [单机成品化验收](docs/acceptance/task03-zamap-standalone-product.md) · [工作台界面刷新](docs/acceptance/workbench-ui-refresh.md) |
+| 协作与决策记录 | [协作文档](docs/COLLABORATION.zh-CN.md) · [架构决策 ADR 目录](decisions) |
+
+---
+
+## 验证
+
+在仓库根目录执行以下命令完成全量静态检查、单元测试、CLI 冒烟与 Web 工作台回归验证：
+
+```powershell
+$env:GOMEMLIMIT='3GiB'
 go vet ./internal/... ./cmd/api ./cmd/zamap
 go test -count=1 ./internal/... ./cmd/zamap
 node --check internal/standalone/ui/app.js
@@ -166,13 +145,41 @@ node scripts/test-standalone-ui.mjs
 git diff --check
 ```
 
-浏览器回归使用已安装的 Playwright 开发工具，自动启动临时静态服务、拦截全部 API，覆盖桌面及 430/390/360/320px、读写联动、CSRF、竞态、键盘、静音与减少动态效果。可用 `PLAYWRIGHT_MODULE_DIR` 指定工具目录，`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` 指定已有 Chrome/Edge。它们不是运行依赖。测试只使用临时目录和模拟上游，不应调用付费 Provider 或写入真实 Agent 配置。
+校验覆盖：全部 55 个 Go 包（网关四协议互转、103+ Agent 适配与回滚、11 种路由策略与意图路由、Library 4 类资产与 Per-Project、五大中间件、隐私脱敏与跨 SSE 还原、7 工具 MCP 与 SSRF 防护、定价/OTLP、`.zmb` 与 WebDAV/S3/GitHub 同步、平台自启/KeepAwake/自更新）以及 Playwright 12 视图 84 视口与 13 接口写入回归。所有自动测试均基于 loopback/mock 与临时目录，不调用真实付费 API。
 
-## 文档与许可
+---
 
-- [本机控制面、隐私与订阅边界](docs/S3.5-local-host-privacy.zh-CN.md)
-- [协议与上下文设计](docs/gateway-protocol-design.md)
-- [客户端集成](docs/client-integration.md)
-- [历史阶段验收](docs/acceptance/)
+## 维护
 
-GPL-3.0-only，见 [LICENSE](LICENSE)。
+- **分支与发布状态**：当前主开发分支与 `main` 保持同步；尚未创建远端 Tag 或 GitHub Release。版本号通过构建脚本 `-ldflags "-X main.version=..."` 注入 [cmd/zamap/main.go](cmd/zamap/main.go)。
+
+```text
+Zamap
+├─ assets/                  深浅双主题自适应 SVG 品牌标识
+├─ cmd/
+│  ├─ zamap/                独立单机入口（CLI / TUI / serve / uninstall）
+│  └─ api/                  原有独立服务端模式入口
+├─ internal/
+│  ├─ standalone/           单机控制面、四协议网关、MCP、管理 API 与内嵌 Web UI
+│  ├─ agentconfig/          103+ Agent 适配器、JSONC/TOML/YAML/.env 改写、Drift、Profiles、WSL
+│  ├─ presets/              44+ 供应商预设、models.dev 同步与多来源配置导入器
+│  ├─ router/               11 种路由策略、嵌套组、会话亲和与小模型 Intent Routing
+│  ├─ library/              instruction / mcp_server / skill / subagent 全局与项目级托管
+│  ├─ searchmcp/            12 源联网搜索聚合与 SSRF 防护 web_fetch
+│  ├─ mediamcp/             图片与视频生成 MCP 工具抽象
+│  ├─ memory/               本地 SQLite 共享记忆库与对话自动提炼
+│  ├─ pricing/              参考价格表、自定义定价与 USD/CNY 成本计算
+│  ├─ otlp/                 轻量异步 OTLP/HTTP JSON Metrics & Traces 导出器
+│  ├─ cloudsync/            WebDAV / AWS SigV4 S3 / 加密 GitHub 仓库同步
+│  ├─ subscription/         默认关闭、local-only 的订阅账号池与 Daily Warm-up 框架
+│  ├─ platform/             开机自启、Keep Awake、自更新校验与 Agent CLI 版本扫描
+│  └─ tui/                  零外部依赖 8 面板终端工作台
+├─ scripts/                 六平台单文件构建脚本与 Playwright UI 验收脚本
+└─ docs/                    架构设计、路线图、Magpie 对照与阶段验收文档
+```
+
+---
+
+## 许可
+
+Copyright © 2026 17hwliao. 本项目遵循 **`GPL-3.0-only`** 许可协议发布，完整条款见根目录 [LICENSE](LICENSE)。分发本项目或其修改版本时，须同步提供对应源代码并保留原许可声明。

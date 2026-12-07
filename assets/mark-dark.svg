@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="zamap-dark-title zamap-dark-desc">
+  <title id="zamap-dark-title">Zamap</title>
+  <desc id="zamap-dark-desc">Zamap dark theme mark: black-red neon chamfered frame with fine grid and geometric Z gateway emblem.</desc>
+  <defs>
+    <linearGradient id="bg-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#080b11" />
+      <stop offset="100%" stop-color="#03050a" />
+    </linearGradient>
+    <radialGradient id="glow-dark" cx="50%" cy="48%" r="48%">
+      <stop offset="0%" stop-color="#e63946" stop-opacity="0.28" />
+      <stop offset="60%" stop-color="#e63946" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#e63946" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="accent-dark" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ff5a67" />
+      <stop offset="55%" stop-color="#e63946" />
+      <stop offset="100%" stop-color="#b81d2a" />
+    </linearGradient>
+    <pattern id="grid-dark" width="16" height="16" patternUnits="userSpaceOnUse">
+      <path d="M 16 0 L 0 0 0 16" fill="none" stroke="#e63946" stroke-opacity="0.11" stroke-width="0.75" />
+    </pattern>
+    <clipPath id="chamfer-dark">
+      <polygon points="28,10 228,10 246,28 246,228 228,246 28,246 10,228 10,28" />
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#chamfer-dark)">
+    <rect x="10" y="10" width="236" height="236" fill="url(#bg-dark)" />
+    <rect x="10" y="10" width="236" height="236" fill="url(#grid-dark)" />
+    <rect x="10" y="10" width="236" height="236" fill="url(#glow-dark)" />
+  </g>
+
+  <polygon points="28,10 228,10 246,28 246,228 228,246 28,246 10,228 10,28" fill="none" stroke="#e63946" stroke-opacity="0.55" stroke-width="2" />
+
+  <!-- Corner brackets -->
+  <path d="M 22 44 L 22 28 L 34 16 L 50 16" fill="none" stroke="#e63946" stroke-width="2.5" stroke-linecap="square" />
+  <path d="M 206 16 L 222 16 L 234 28 L 234 44" fill="none" stroke="#e63946" stroke-width="2.5" stroke-linecap="square" />
+  <path d="M 22 212 L 22 228 L 34 240 L 50 240" fill="none" stroke="#e63946" stroke-width="2.5" stroke-linecap="square" />
+  <path d="M 206 240 L 222 240 L 234 228 L 234 212" fill="none" stroke="#e63946" stroke-width="2.5" stroke-linecap="square" />
+
+  <!-- Gateway routing rails -->
+  <line x1="52" y1="80" x2="72" y2="80" stroke="#e63946" stroke-opacity="0.45" stroke-width="2" />
+  <line x1="184" y1="176" x2="204" y2="176" stroke="#e63946" stroke-opacity="0.45" stroke-width="2" />
+  <rect x="44" y="76" width="8" height="8" fill="#e63946" />
+  <rect x="204" y="172" width="8" height="8" fill="#e63946" />
+
+  <!-- Geometric Z gateway emblem -->
+  <polygon points="74,64 184,64 184,86 112,170 184,170 184,192 72,192 72,170 144,86 74,86" fill="url(#accent-dark)" />
+  <polygon points="74,64 184,64 184,70 74,70" fill="#ff9aa2" fill-opacity="0.45" />
+
+  <!-- Center control-plane node -->
+  <rect x="122" y="122" width="12" height="12" fill="#080b11" stroke="#ff5a67" stroke-width="2" />
+</svg>
