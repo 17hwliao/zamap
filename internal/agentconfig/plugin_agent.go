@@ -17,10 +17,10 @@ var pluginAgentIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{1,48}$`)
 type PluginAgentManifest struct {
 	ID         string   `json:"id"`
 	Name       string   `json:"name"`
-	Protocol   string   `json:"protocol"`              // openai-chat, openai-responses, anthropic-messages, gemini
-	Format     string   `json:"format"`                // json, toml, yaml, env
-	ConfigPath string   `json:"config_path"`           // relative to Home (e.g. ".myagent/config.json")
-	ModelKey   string   `json:"model_key,omitempty"`   // defaults per format
+	Protocol   string   `json:"protocol"`            // openai-chat, openai-responses, anthropic-messages, gemini
+	Format     string   `json:"format"`              // json, toml, yaml, env
+	ConfigPath string   `json:"config_path"`         // relative to Home (e.g. ".myagent/config.json")
+	ModelKey   string   `json:"model_key,omitempty"` // defaults per format
 	BaseURLKey string   `json:"base_url_key,omitempty"`
 	APIKeyKey  string   `json:"api_key_key,omitempty"`
 	Section    string   `json:"section,omitempty"`

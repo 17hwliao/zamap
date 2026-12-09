@@ -15,15 +15,15 @@ import (
 )
 
 const (
-	KindMCPServer  = "mcp_server"
-	KindSkill      = "skill"
-	KindSubagent   = "subagent"
+	KindMCPServer       = "mcp_server"
+	KindSkill           = "skill"
+	KindSubagent        = "subagent"
 	MaxFileContentBytes = 256 << 10
 )
 
 var (
-	ErrSlugInvalid       = errors.New("library_slug_invalid")
-	ErrMCPConfigInvalid  = errors.New("library_mcp_config_invalid")
+	ErrSlugInvalid        = errors.New("library_slug_invalid")
+	ErrMCPConfigInvalid   = errors.New("library_mcp_config_invalid")
 	ErrManagedItemMissing = errors.New("library_managed_item_missing")
 )
 

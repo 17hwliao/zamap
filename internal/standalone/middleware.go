@@ -18,9 +18,9 @@ import (
 )
 
 const (
-	middlewareBodyLimit    = provider.MaxAgentBodyBytes
-	middlewarePromptLimit  = 8 << 10
-	middlewareMappingLimit = 100
+	middlewareBodyLimit     = provider.MaxAgentBodyBytes
+	middlewarePromptLimit   = 8 << 10
+	middlewareMappingLimit  = 100
 	middlewareOverrideLimit = 100
 	middlewareWordLimit     = 500
 )
@@ -308,12 +308,12 @@ func (a *App) middlewareGuard(next http.Handler) http.Handler {
 		if !changed {
 			r.Body = io.NopCloser(bytes.NewReader(raw))
 			r.ContentLength = int64(len(raw))
-                        responseWriter := a.middlewareResponseWriter(w, settings)
-                        next.ServeHTTP(responseWriter, r)
-                        if finisher, ok := responseWriter.(interface{ Finish() }); ok {
-                                finisher.Finish()
-                        }
-                        return
+			responseWriter := a.middlewareResponseWriter(w, settings)
+			next.ServeHTTP(responseWriter, r)
+			if finisher, ok := responseWriter.(interface{ Finish() }); ok {
+				finisher.Finish()
+			}
+			return
 		}
 		encoded, err := json.Marshal(document)
 		if err != nil {

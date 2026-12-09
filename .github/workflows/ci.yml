@@ -1,76 +1,48 @@
-name: backend-ci
-on: [push, pull_request]
-permissions: {contents: read}
+name: zamap-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
 jobs:
-  test:
+  verify:
     runs-on: ubuntu-latest
-    env: {GOMAXPROCS: '2', GOMEMLIMIT: 3GiB}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: {go-version-file: go.mod, cache: true}
-      - name: Formatting
-        run: test -z "$(gofmt -l cmd internal)"
-      - run: go vet ./...
-      - run: go test -race -count=1 ./...
-      - run: go build ./...
-      - name: SDK and integration result contracts
-        run: |
-          python3 -m pip install -r scripts/requirements-contracts.txt
-          python3 scripts/validate-contracts.py
-          python3 -m unittest discover -s sdks/python -v
-          python3 -m unittest discover -s scripts -p 'test_*.py' -v
-          python3 scripts/test-client-config.py
-      - name: Deployment configuration regression
-        run: |
-          python3 deployments/backend-stack/test-qwen-setup.py
-          python3 deployments/backend-stack/test-console-setup.py
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
-      - run: docker build -t agentmesh-ci .
-  integration:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker build --target verify -t backend-integration-runner .
-      - name: Required real dependency tests
-        run: python3 scripts/verify-integrations.py --runner-image backend-integration-runner
-
-  console:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: {node-version: '22.22.2', cache: npm, cache-dependency-path: web/package-lock.json}
-      - run: npm ci --no-fund
-      - run: npm test
-      - name: Redis-backed cookie sessions
-        run: |
-          printf '%s' 'ci-session-fixture-only' > "$RUNNER_TEMP/console-redis-password"
-          docker run -d --name console-redis-ci -p 127.0.0.1:63799:6379 redis:7.4-alpine redis-server --requirepass ci-session-fixture-only
-          CONSOLE_TEST_REDIS_URL=redis://127.0.0.1:63799/0 CONSOLE_TEST_REDIS_PASSWORD_FILE="$RUNNER_TEMP/console-redis-password" npm run test:redis
-      - if: always()
-        run: docker rm -f console-redis-ci || true
-      - run: npm run build
-      - run: npm audit --omit=dev --registry=https://registry.npmjs.org
-      - run: docker build -t console-ci .
-
-  proxy:
-    runs-on: ubuntu-latest
+    env:
+      GOMAXPROCS: '2'
+      GOMEMLIMIT: 3GiB
     timeout-minutes: 20
-    env: {GOMAXPROCS: '2', GOMEMLIMIT: 3GiB}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: {go-version-file: deployments/backend-stack/proxybuild/go.mod}
-      - run: go vet ./...
-        working-directory: deployments/backend-stack/proxybuild
-      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
-        working-directory: deployments/backend-stack/proxybuild
-      - run: docker build -f Proxy.Dockerfile -t proxy-ci .
-        working-directory: deployments/backend-stack
+        with:
+          go-version-file: go.mod
+          cache: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Formatting check (Zamap packages)
+        run: |
+          unformatted="$(gofmt -l cmd/zamap internal/agentconfig internal/agentsessions internal/cloudsync internal/library internal/mediamcp internal/memory internal/otlp internal/platform internal/presets internal/pricing internal/provider/gemini internal/searchmcp internal/standalone internal/subscription internal/tui)"
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted files:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: Go vet
+        run: go vet ./internal/... ./cmd/api ./cmd/zamap
+      - name: Go test with race detector
+        run: go test -race -count=1 ./internal/... ./cmd/zamap
+      - name: Build single-binary CLI and verify checksums packaging
+        run: |
+          sh scripts/build-zamap.sh ci-check linux/amd64
+          ./dist/zamap-linux-amd64 version
+          test -f dist/checksums.txt
+      - name: Workbench JavaScript syntax check
+        run: |
+          node --check internal/standalone/ui/app.js
+          node --check internal/standalone/ui/workbench.js

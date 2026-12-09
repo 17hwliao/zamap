@@ -22,10 +22,11 @@ import (
 )
 
 // .zmb archive layout:
-//   magic   "ZMB1" (4 bytes)
-//   header  uint32 length + JSON header (version, salt, nonce, iterations)
-//   body    AES-256-GCM ciphertext of a zip archive containing manifest.json + files
-//   tag     16-byte GCM authentication tag appended by Seal
+//
+//	magic   "ZMB1" (4 bytes)
+//	header  uint32 length + JSON header (version, salt, nonce, iterations)
+//	body    AES-256-GCM ciphertext of a zip archive containing manifest.json + files
+//	tag     16-byte GCM authentication tag appended by Seal
 const zmbMagic = "ZMB1"
 
 var (
@@ -37,11 +38,11 @@ var (
 const zmbPBKDF2Iterations = 210000
 
 type zmbHeader struct {
-	Version    int    `json:"version"`
-	Salt       string `json:"salt"`
-	Nonce      string `json:"nonce"`
-	Iterations int    `json:"iterations"`
-	CiphertextLength int `json:"ciphertext_length"`
+	Version          int    `json:"version"`
+	Salt             string `json:"salt"`
+	Nonce            string `json:"nonce"`
+	Iterations       int    `json:"iterations"`
+	CiphertextLength int    `json:"ciphertext_length"`
 }
 
 type zmbManifest struct {

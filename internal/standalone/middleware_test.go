@@ -19,10 +19,10 @@ type middlewareUpstream struct {
 }
 
 type middlewareRecord struct {
-	Model    string `json:"model"`
-        Temperature *float64 `json:"temperature"`
-        TopP        *float64 `json:"top_p"`
-	Messages []struct {
+	Model       string   `json:"model"`
+	Temperature *float64 `json:"temperature"`
+	TopP        *float64 `json:"top_p"`
+	Messages    []struct {
 		Role    string          `json:"role"`
 		Content json.RawMessage `json:"content"`
 	} `json:"messages"`
@@ -220,7 +220,7 @@ func TestS35jMiddlewareDisabledPassThrough(t *testing.T) {
 
 type middlewareUpstreamWithContent struct {
 	*middlewareUpstream
-	Content string
+	Content   string
 	Reasoning string
 }
 
@@ -325,7 +325,7 @@ func TestMiddlewareParamOverridesAndWordGuard(t *testing.T) {
 
 	// word guard block: request containing a forbidden word is rejected
 	admin.must(http.MethodPut, "/admin/middleware", map[string]any{
-		"enabled": true,
+		"enabled":    true,
 		"word_guard": map[string]any{"enabled": true, "action": "block", "words": []string{"forbidden-word"}},
 	}, http.StatusOK)
 	status, respBody := chatRequestWithBody(t, dataServer.URL, key, `{"model":"ext/target-model","stream":true,"messages":[{"role":"user","content":"please mention forbidden-word here"}]}`)
@@ -335,7 +335,7 @@ func TestMiddlewareParamOverridesAndWordGuard(t *testing.T) {
 
 	// word guard mask: response text is masked
 	admin.must(http.MethodPut, "/admin/middleware", map[string]any{
-		"enabled": true,
+		"enabled":    true,
 		"word_guard": map[string]any{"enabled": true, "action": "mask", "words": []string{"secret"}, "replacement": "***"},
 	}, http.StatusOK)
 	status, respBody = chatRequestWithBody(t, dataServer.URL, key, `{"model":"ext/target-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`)
@@ -375,7 +375,7 @@ func TestMiddlewareThinkTags(t *testing.T) {
 	admin.must(http.MethodPatch, "/admin/models/"+modelID, map[string]any{"enabled": true}, http.StatusOK)
 
 	admin.must(http.MethodPut, "/admin/middleware", map[string]any{
-		"enabled": true,
+		"enabled":    true,
 		"think_tags": map[string]any{"enabled": true, "mode": "extract"},
 	}, http.StatusOK)
 	status, body := chatRequestWithBody(t, dataServer.URL, key, `{"model":"think/target-model","stream":true,"messages":[{"role":"user","content":"hi"}]}`)

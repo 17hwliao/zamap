@@ -65,19 +65,19 @@ func MatchClientByUA(userAgent string) (id, name string, ok bool) {
 }
 
 type declarativeAgentSpec struct {
-	id          string
-	name        string
-	protocol    string
-	format      string // "json", "toml", "yaml", "env"
-	dirParts    []string
-	file        string
-	useAppData  bool
-	modelKey    string
-	baseURLKey  string
-	apiKeyKey   string
-	section     string // for toml/yaml nested section
-	urlSuffix   string
-	note        string
+	id         string
+	name       string
+	protocol   string
+	format     string // "json", "toml", "yaml", "env"
+	dirParts   []string
+	file       string
+	useAppData bool
+	modelKey   string
+	baseURLKey string
+	apiKeyKey  string
+	section    string // for toml/yaml nested section
+	urlSuffix  string
+	note       string
 }
 
 func buildDeclarativeAdapter(s declarativeAgentSpec) *adapter {

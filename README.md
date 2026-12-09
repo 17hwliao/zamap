@@ -13,9 +13,9 @@
 <p align="center">面向多 Agent 开发者与单机工作流：用不可变快照路由、四协议互转、103+ 客户端无损配置管理与本地加密存储，统一编排模型服务商、路由策略、共享资产与内置 MCP 工具。</p>
 
 <p align="center">
+  <a href="https://github.com/17hwliao/zamap/releases/latest"><img alt="Release" src="https://img.shields.io/badge/Release-v0.1.0-e63946?style=flat&amp;labelColor=080b11" /></a>
   <a href="#能力"><img alt="Agents" src="https://img.shields.io/badge/Agents-103%2B-e63946?style=flat&amp;labelColor=080b11" /></a>
   <a href="#能力"><img alt="Protocols" src="https://img.shields.io/badge/Protocols-4-e63946?style=flat&amp;labelColor=080b11" /></a>
-  <a href="#快速开始"><img alt="Go" src="https://img.shields.io/badge/Go-1.26%2B-e63946?style=flat&amp;labelColor=080b11" /></a>
   <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-GPL--3.0--only-e63946?style=flat&amp;labelColor=080b11" /></a>
 </p>
 
@@ -107,7 +107,7 @@ go build -o zamap.exe ./cmd/zamap
 sh scripts/build-zamap.sh 0.1.0
 ```
 
-> **分发与自动更新机制**：推送 `v*` Tag 时，[.github/workflows/release.yml](.github/workflows/release.yml) 会自动执行静态检查、单元测试、六平台交叉编译并生成 `checksums.txt` 发布至 GitHub Releases。客户端默认后台每 12 小时仅检查版本状态（不静默覆写二进制）；用户显式执行 `zamap update --apply` 或在 Web 工作台确认升级时，程序会强制校验证书/HTTPS 与 `checksums.txt` 的 SHA-256，并在 Windows 上采用 `.old` 备份与失败自动回滚（下次启动自动清理旧文件）。当前尚未推送首个远端 `v*` Release Tag。
+> **分发与自动更新机制**：已在 [GitHub Releases (`v0.1.0`)](https://github.com/17hwliao/zamap/releases/latest) 发布 Windows / macOS / Linux（amd64 & arm64）六平台预编译单文件与 `checksums.txt`。后续推送 `v*` Tag 时，[.github/workflows/release.yml](.github/workflows/release.yml) 会自动执行验证、交叉编译与发布。客户端默认后台每 12 小时仅检查版本状态（不静默覆写二进制）；用户显式执行 `zamap update --apply` 或在 Web 工作台确认升级时，程序会强制校验 HTTPS 与 `checksums.txt` 的 SHA-256，并在 Windows 上采用 `.old` 备份与失败自动回滚（下次启动自动清理旧文件）。
 
 ---
 
@@ -155,7 +155,7 @@ git diff --check
 
 ## 维护
 
-- **分支与发布状态**：已配置 [.github/workflows/release.yml](.github/workflows/release.yml) 支持 `v*` Tag 自动构建六平台单文件与 `checksums.txt` 并发布 GitHub Release（当前尚未推送远端 Tag）。版本号通过构建脚本 `-ldflags "-X main.version=..."` 注入 [cmd/zamap/main.go](cmd/zamap/main.go)。
+- **分支与发布状态**：仓库仅维护唯一主干分支 `main`；[.github/workflows/ci.yml](.github/workflows/ci.yml) 在每次提交与 PR 上执行 `gofmt`、`go vet`、`go test -race` 与打包校验，[.github/workflows/release.yml](.github/workflows/release.yml) 在推送 `v*` Tag 时自动发布六平台单文件与 `checksums.txt` 至 [GitHub Releases](https://github.com/17hwliao/zamap/releases)（首个版本 [`v0.1.0`](https://github.com/17hwliao/zamap/releases/tag/v0.1.0) 已发布）。版本号通过构建脚本 `-ldflags "-X main.version=..."` 注入 [cmd/zamap/main.go](cmd/zamap/main.go)。
 
 ```text
 Zamap

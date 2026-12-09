@@ -105,9 +105,10 @@ type geminiUsageMetadata struct {
 }
 
 // parseGeminiModelAction parses paths like:
-//   /v1beta/models/provider/model:generateContent
-//   /v1beta/models/provider%2Fmodel:streamGenerateContent
-//   /v1beta/models/group/daily:countTokens
+//
+//	/v1beta/models/provider/model:generateContent
+//	/v1beta/models/provider%2Fmodel:streamGenerateContent
+//	/v1beta/models/group/daily:countTokens
 func parseGeminiModelAction(rawPath string) (model, action string, ok bool) {
 	const prefix = "/v1beta/models/"
 	if !strings.HasPrefix(rawPath, prefix) {

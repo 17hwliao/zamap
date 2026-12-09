@@ -13,8 +13,8 @@ const (
 )
 
 var (
-	kernel32                = syscall.NewLazyDLL("kernel32.dll")
-	procSetThreadExecState  = kernel32.NewProc("SetThreadExecutionState")
+	kernel32               = syscall.NewLazyDLL("kernel32.dll")
+	procSetThreadExecState = kernel32.NewProc("SetThreadExecutionState")
 )
 
 func applySystemKeepAwake(enable bool) error {

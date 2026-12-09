@@ -128,7 +128,8 @@ func ImportFromOpenCode(raw []byte) ([]ImportedProvider, error) {
 }
 
 // ImportFromImportLink parses a one-click import link:
-//   zamap://import?slug=deepseek&name=DeepSeek&base_url=https://api.deepseek.com/v1&api_key=sk-...
+//
+//	zamap://import?slug=deepseek&name=DeepSeek&base_url=https://api.deepseek.com/v1&api_key=sk-...
 func ImportFromImportLink(rawLink string) (ImportedProvider, error) {
 	u, err := url.Parse(strings.TrimSpace(rawLink))
 	if err != nil {

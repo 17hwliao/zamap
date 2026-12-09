@@ -12,14 +12,14 @@ import (
 
 // Preset describes a well-known AI model provider with pre-populated defaults.
 type Preset struct {
-	Slug        string   `json:"slug"`
-	Name        string   `json:"name"`
-	Category    string   `json:"category"` // vendor, coding_plan, aggregator, cloud, local
-	BaseURL     string   `json:"base_url"`
-	Kind        string   `json:"kind"`
-	AuthType    string   `json:"auth_type"`
-	KeyEnv      string   `json:"key_env,omitempty"`
-	DocsURL     string   `json:"docs_url,omitempty"`
+	Slug          string   `json:"slug"`
+	Name          string   `json:"name"`
+	Category      string   `json:"category"` // vendor, coding_plan, aggregator, cloud, local
+	BaseURL       string   `json:"base_url"`
+	Kind          string   `json:"kind"`
+	AuthType      string   `json:"auth_type"`
+	KeyEnv        string   `json:"key_env,omitempty"`
+	DocsURL       string   `json:"docs_url,omitempty"`
 	DefaultModels []string `json:"default_models,omitempty"`
 }
 
