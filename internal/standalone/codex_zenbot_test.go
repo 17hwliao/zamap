@@ -200,7 +200,7 @@ func TestWorkBuddyResponsesMultimodalToolsAndReasoningE2E(t *testing.T) {
 	codexHome := filepath.Join(isolatedRoot, "CodexHome")
 	desktopAuthFiles := []string{
 		filepath.Join(localAppData, "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info"),
-		filepath.Join(isolatedRoot, ".config", "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info"),
+		filepath.Join(isolatedRoot, ".local", "share", "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info"),
 		filepath.Join(isolatedRoot, "Library", "Application Support", "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info"),
 	}
 	desktopAuthFile := desktopAuthFiles[0]
