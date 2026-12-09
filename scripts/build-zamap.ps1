@@ -11,15 +11,23 @@ try {
     $env:CGO_ENABLED = '0'
     if (-not $env:GOMEMLIMIT) { $env:GOMEMLIMIT = '3GiB' }
     New-Item -ItemType Directory -Path dist -Force | Out-Null
+    $checksumLines = New-Object System.Collections.Generic.List[string]
     foreach ($target in $Targets) {
         if ($target -notmatch '^(windows|darwin|linux)/(amd64|arm64)$') { throw "Unsupported target: $target" }
         $env:GOOS, $env:GOARCH = $target.Split('/')
         $extension = if ($env:GOOS -eq 'windows') { '.exe' } else { '' }
-        $output = Join-Path dist "zamap-$($env:GOOS)-$($env:GOARCH)$extension"
+        $filename = "zamap-$($env:GOOS)-$($env:GOARCH)$extension"
+        $output = Join-Path dist $filename
         & go build -trimpath -ldflags "-s -w -X main.version=$Version" -o $output ./cmd/zamap
         if ($LASTEXITCODE -ne 0) { throw "Build failed: $target" }
+        $hash = (Get-FileHash -Path $output -Algorithm SHA256).Hash.ToLowerInvariant()
+        $checksumLines.Add("$hash  $filename")
         Write-Output "Built $output ($Version, CGO disabled)"
     }
+    $checksumsPath = Join-Path (Resolve-Path dist).Path 'checksums.txt'
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText($checksumsPath, (($checksumLines -join "`n") + "`n"), $utf8NoBom)
+    Write-Output "Wrote dist/checksums.txt ($($checksumLines.Count) entries)"
 } finally {
     Pop-Location
     foreach ($name in $saved.Keys) { [Environment]::SetEnvironmentVariable($name, $saved[$name], 'Process') }

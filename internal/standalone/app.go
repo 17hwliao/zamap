@@ -46,6 +46,11 @@ type Config struct {
 	IPRequestsPerMinute        int
 	MaxBodyBytes               int64
 	DailyTokenLimit            int
+	Version                    string
+	DisableAutoUpdateCheck     bool
+	UpdateEndpoint             string
+	UpdateCheckInterval        time.Duration
+	UpdateTargetPath           string
 	AgentEnv                   agentconfig.Env
 	SessionEnv                 agentsessions.Env
 	LibraryEnv                 library.Env
@@ -68,21 +73,22 @@ type App struct {
 	dataURL       string
 	adminURL      string
 
-	dataServer  *http.Server
-	adminServer *http.Server
-	dataLn      net.Listener
-	adminLn     net.Listener
-	limiter     *dataLimiter
-	dataLock    *os.File
-	closeOnce   sync.Once
-	memories    *memory.Store
-	prices      *pricing.Store
+	dataServer    *http.Server
+	adminServer   *http.Server
+	dataLn        net.Listener
+	adminLn       net.Listener
+	limiter       *dataLimiter
+	dataLock      *os.File
+	closeOnce     sync.Once
+	memories      *memory.Store
+	prices        *pricing.Store
 	toolsMu       sync.Mutex
 	search        *searchmcp.Engine
 	platformMu    sync.Mutex
 	keepAwake     *platform.KeepAwakeController
 	autoStart     platform.AutoStartManager
 	versionRunner platform.VersionRunner
+	updateWatcher *platform.UpdateWatcher
 }
 
 func Run(ctx context.Context, cfg Config) error {
@@ -292,6 +298,7 @@ func (a *App) Run(ctx context.Context) error {
 	if err := a.Start(); err != nil {
 		return err
 	}
+	a.updateWatcherController().Start(ctx)
 	if a.subscriptions != nil && a.subscriptions.Enabled() {
 		go func() {
 			w := &subscription.Warmup{Pool: a.subscriptions, StartHour: 9, Window: time.Hour}
@@ -309,6 +316,12 @@ func (a *App) Run(ctx context.Context) error {
 func (a *App) Close(ctx context.Context) error {
 	var first error
 	a.closeOnce.Do(func() {
+		a.platformMu.Lock()
+		watcher := a.updateWatcher
+		a.platformMu.Unlock()
+		if watcher != nil {
+			watcher.Stop()
+		}
 		if a.dataServer != nil {
 			if err := a.dataServer.Shutdown(ctx); err != nil && first == nil {
 				first = err

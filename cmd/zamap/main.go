@@ -23,6 +23,7 @@ import (
 var version = "0.1.0-dev"
 
 func main() {
+	_ = platform.CleanupOldBinary("")
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
@@ -88,7 +89,7 @@ func printUsage(w io.Writer) {
 	fmt.Fprintln(w, "  zamap profiles [list|delete]                Manage saved profiles")
 	fmt.Fprintln(w, "  zamap presets                               List all 44+ built-in provider presets")
 	fmt.Fprintln(w, "  zamap version                               Show version information")
-	fmt.Fprintln(w, "  zamap update --check                        Check GitHub Releases for a newer Zamap version")
+	fmt.Fprintln(w, "  zamap update [--check|--apply] [--endpoint URL]  Check or apply verified GitHub Release update")
 	fmt.Fprintln(w, "  zamap autostart enable|disable|status       Manage OS login autostart")
 	fmt.Fprintln(w, "  zamap <agent-or-alias> <model> [flags]        Connect an agent to a model")
 	fmt.Fprintln(w, "  zamap provider add <preset> <api-key> | list | import --from claude-code|opencode|link")
@@ -204,6 +205,7 @@ func runServe(args []string, stdout, stderr io.Writer) int {
 		IPRequestsPerMinute:        *ipRPM,
 		MaxBodyBytes:               *maxBodyBytes,
 		DailyTokenLimit:            *dailyTokenLimit,
+		Version:                    version,
 		Stdout:                     stdout,
 		Stderr:                     stderr,
 	})
@@ -506,8 +508,11 @@ func runPresets(args []string, stdout, stderr io.Writer) int {
 func runUpdate(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("zamap update", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	check := fs.Bool("check", true, "check for latest release without modifying binary")
-	endpoint := fs.String("url", platform.DefaultReleaseEndpoint, "GitHub releases API endpoint")
+	check := fs.Bool("check", false, "check for latest release without modifying binary")
+	apply := fs.Bool("apply", false, "download, verify SHA-256, and replace the current binary in place")
+	endpoint := fs.String("endpoint", platform.DefaultReleaseEndpoint, "GitHub releases API endpoint")
+	urlAlias := fs.String("url", "", "alias for --endpoint")
+	targetPath := fs.String("target", "", "override target binary path (defaults to current executable)")
 	asJSON := fs.Bool("json", false, "output JSON")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
@@ -515,11 +520,42 @@ func runUpdate(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-	if !*check {
-		fmt.Fprintln(stderr, "zamap update currently supports --check mode; download verified release from release_url")
+	ep := strings.TrimSpace(*endpoint)
+	if strings.TrimSpace(*urlAlias) != "" {
+		ep = strings.TrimSpace(*urlAlias)
+	}
+	if *apply && *check {
+		fmt.Fprintln(stderr, "zamap update: --check and --apply cannot be combined")
 		return 2
 	}
-	res, err := platform.CheckUpdate(context.Background(), version, *endpoint, nil)
+	if *apply {
+		res, err := platform.ApplyUpdate(context.Background(), platform.ApplyUpdateOptions{
+			CurrentVersion: version,
+			Endpoint:       ep,
+			TargetPath:     *targetPath,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "zamap update apply failed: %v\n", err)
+			return 1
+		}
+		if *asJSON {
+			enc := json.NewEncoder(stdout)
+			enc.SetIndent("", "  ")
+			_ = enc.Encode(res)
+			return 0
+		}
+		if res.Updated {
+			fmt.Fprintf(stdout, "Updated Zamap: %s -> %s (%s)\n", res.CurrentVersion, res.LatestVersion, res.TargetPath)
+			if res.BackupPath != "" {
+				fmt.Fprintf(stdout, "Previous binary backed up to %s\n", res.BackupPath)
+			}
+			fmt.Fprintln(stdout, "Restart Zamap to use the new version.")
+		} else {
+			fmt.Fprintf(stdout, "Zamap is already up to date (%s)\n", res.CurrentVersion)
+		}
+		return 0
+	}
+	res, err := platform.CheckUpdate(context.Background(), version, ep, nil)
 	if err != nil {
 		fmt.Fprintf(stderr, "zamap update check failed: %v\n", err)
 		return 1

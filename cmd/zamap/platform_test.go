@@ -2,12 +2,19 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"agentmesh/internal/platform"
 )
 
 func TestPlatformCLIUsesMCPAndReportsToolErrors(t *testing.T) {
@@ -107,5 +114,70 @@ func TestUpdateAutostartAndAgentVersionsCLI(t *testing.T) {
 	errBuf.Reset()
 	if code := run([]string{"agents", "versions", "--json"}, &out, &errBuf); code != 0 || !strings.Contains(out.String(), "claude-code") {
 		t.Fatalf("agents versions failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+}
+
+func TestUpdateApplyCLI(t *testing.T) {
+	payload := []byte("zamap-v1.5.0-cli-binary")
+	sum := sha256.Sum256(payload)
+	hexSum := hex.EncodeToString(sum[:])
+	assetName := platform.ExpectedAssetName(runtime.GOOS, runtime.GOARCH)
+
+	badHash := false
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/checksums.txt":
+			if badHash {
+				fmt.Fprintf(w, "%s  %s\n", strings.Repeat("0", 64), assetName)
+				return
+			}
+			fmt.Fprintf(w, "%s  %s\n", hexSum, assetName)
+		case "/bin":
+			_, _ = w.Write(payload)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v1.5.0",
+				"html_url": "https://github.com/17hwliao/zamap/releases/tag/v1.5.0",
+				"assets": []platform.ReleaseAsset{
+					{Name: assetName, DownloadURL: srv.URL + "/bin", Size: int64(len(payload))},
+					{Name: "checksums.txt", DownloadURL: srv.URL + "/checksums.txt", Size: 128},
+				},
+			})
+		}
+	}))
+	defer srv.Close()
+
+	target := filepath.Join(t.TempDir(), assetName)
+	if err := os.WriteFile(target, []byte("old-cli-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"update", "--apply", "--endpoint", srv.URL, "--target", target}, &out, &errBuf); code != 0 {
+		t.Fatalf("update --apply failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "1.5.0") || !strings.Contains(out.String(), "Restart Zamap") {
+		t.Fatalf("unexpected update --apply output: %q", out.String())
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(got, payload) {
+		t.Fatalf("target binary mismatch: %q err=%v", string(got), err)
+	}
+
+	// Bad checksum must fail and leave target untouched
+	badHash = true
+	target2 := filepath.Join(t.TempDir(), assetName)
+	if err := os.WriteFile(target2, []byte("keep-me"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := run([]string{"update", "--apply", "--endpoint", srv.URL, "--target", target2}, &out, &errBuf); code == 0 {
+		t.Fatalf("expected bad checksum to fail, out=%q", out.String())
+	}
+	got2, _ := os.ReadFile(target2)
+	if string(got2) != "keep-me" {
+		t.Fatalf("target2 modified on bad checksum: %q", string(got2))
 	}
 }
