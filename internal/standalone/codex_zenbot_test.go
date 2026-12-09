@@ -198,10 +198,12 @@ func TestWorkBuddyResponsesMultimodalToolsAndReasoningE2E(t *testing.T) {
 	isolatedRoot := t.TempDir()
 	localAppData := filepath.Join(isolatedRoot, "LocalAppData")
 	codexHome := filepath.Join(isolatedRoot, "CodexHome")
-	desktopAuthFile := filepath.Join(localAppData, "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info")
-	if err := os.MkdirAll(filepath.Dir(desktopAuthFile), 0o700); err != nil {
-		t.Fatal(err)
+	desktopAuthFiles := []string{
+		filepath.Join(localAppData, "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info"),
+		filepath.Join(isolatedRoot, ".config", "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info"),
+		filepath.Join(isolatedRoot, "Library", "Application Support", "CodeBuddyExtension", "Data", "Public", "auth", "workbuddy-desktop.info"),
 	}
+	desktopAuthFile := desktopAuthFiles[0]
 	desktopJSON := `{
 		"auth": {
 			"accessToken": "secret_cn_access_tok",
@@ -214,8 +216,13 @@ func TestWorkBuddyResponsesMultimodalToolsAndReasoningE2E(t *testing.T) {
 			"nickname": "ZenDeveloper"
 		}
 	}`
-	if err := os.WriteFile(desktopAuthFile, []byte(desktopJSON), 0o600); err != nil {
-		t.Fatal(err)
+	for _, desktopAuthFile := range desktopAuthFiles {
+		if err := os.MkdirAll(filepath.Dir(desktopAuthFile), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(desktopAuthFile, []byte(desktopJSON), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	app, err := standalone.New(context.Background(), standalone.Config{
