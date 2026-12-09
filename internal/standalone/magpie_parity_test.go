@@ -3,11 +3,14 @@ package standalone
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -279,7 +282,7 @@ func TestMagpieFullParityEndpoints(t *testing.T) {
 
 	// --- Module E: Platform endpoints ---
 	code, raw = adminDo(http.MethodGet, "/admin/platform/status", nil)
-	if code != 200 || !strings.Contains(string(raw), "keepawake") {
+	if code != 200 || !strings.Contains(string(raw), "keepawake") || !strings.Contains(string(raw), "update_status") {
 		t.Fatalf("platform/status failed: code=%d body=%s", code, string(raw))
 	}
 	code, raw = adminDo(http.MethodPost, "/admin/platform/keepawake", map[string]any{"enabled": true})
@@ -290,13 +293,55 @@ func TestMagpieFullParityEndpoints(t *testing.T) {
 	if code != 200 || !strings.Contains(string(raw), `"enabled":true`) {
 		t.Fatalf("platform/autostart failed: code=%d body=%s", code, string(raw))
 	}
-	relSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`{"tag_name":"v0.9.0","html_url":"https://github.com/17hwliao/zamap/releases/tag/v0.9.0"}`))
+	updatePayload := []byte("zamap-updated-binary-v0.9.0")
+	updateSum := sha256.Sum256(updatePayload)
+	updateHex := hex.EncodeToString(updateSum[:])
+	assetName := platform.ExpectedAssetName(runtime.GOOS, runtime.GOARCH)
+	var relSrv *httptest.Server
+	relSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/checksums.txt":
+			_, _ = w.Write([]byte(updateHex + "  " + assetName + "\n"))
+		case "/bin":
+			_, _ = w.Write(updatePayload)
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"tag_name": "v0.9.0",
+				"html_url": "https://github.com/17hwliao/zamap/releases/tag/v0.9.0",
+				"assets": []platform.ReleaseAsset{
+					{Name: assetName, DownloadURL: relSrv.URL + "/bin", Size: int64(len(updatePayload))},
+					{Name: "checksums.txt", DownloadURL: relSrv.URL + "/checksums.txt", Size: 128},
+				},
+			})
+		}
 	}))
 	defer relSrv.Close()
 	code, raw = adminDo(http.MethodGet, "/admin/platform/check-update?url="+relSrv.URL, nil)
 	if code != 200 || !strings.Contains(string(raw), `"update_available":true`) {
 		t.Fatalf("platform/check-update failed: code=%d body=%s", code, string(raw))
+	}
+	code, raw = adminDo(http.MethodGet, "/admin/platform/status", nil)
+	if code != 200 || !strings.Contains(string(raw), `"latest_version":"0.9.0"`) {
+		t.Fatalf("platform/status missing cached update_status: code=%d body=%s", code, string(raw))
+	}
+	// apply-update requires confirm: true
+	code, raw = adminDo(http.MethodPost, "/admin/platform/apply-update", map[string]any{"confirm": false, "endpoint": relSrv.URL})
+	if code != 400 || !strings.Contains(string(raw), "update_confirm_required") {
+		t.Fatalf("platform/apply-update should require confirm: code=%d body=%s", code, string(raw))
+	}
+	// apply-update with confirm: true writes to temp target binary
+	fakeTarget := filepath.Join(t.TempDir(), assetName)
+	if err := os.WriteFile(fakeTarget, []byte("old-binary"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app.cfg.UpdateTargetPath = fakeTarget
+	code, raw = adminDo(http.MethodPost, "/admin/platform/apply-update", map[string]any{"confirm": true, "endpoint": relSrv.URL})
+	if code != 200 || !strings.Contains(string(raw), `"updated":true`) || !strings.Contains(string(raw), `"restart_required":true`) {
+		t.Fatalf("platform/apply-update failed: code=%d body=%s", code, string(raw))
+	}
+	gotUpdated, err := os.ReadFile(fakeTarget)
+	if err != nil || !bytes.Equal(gotUpdated, updatePayload) {
+		t.Fatalf("fake target binary not replaced: %q err=%v", string(gotUpdated), err)
 	}
 	code, raw = adminDo(http.MethodGet, "/admin/agents/versions", nil)
 	if code != 200 || !strings.Contains(string(raw), `"version":"2.0.1"`) {

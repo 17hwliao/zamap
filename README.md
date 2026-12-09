@@ -86,24 +86,28 @@ go build -o zamap.exe ./cmd/zamap
 ./zamap.exe presets
 ./zamap.exe bills --currency CNY
 
-# 5. 安全卸载前先干跑核对还原计划（默认保留数据目录，显式 --purge 才删除）
+# 5. 检查更新与一键校验升级（强制 SHA-256 校验，失败自动回滚；支持 --endpoint 指定镜像源）
+./zamap.exe update --check
+./zamap.exe update --apply
+
+# 6. 安全卸载前先干跑核对还原计划（默认保留数据目录，显式 --purge 才删除）
 ./zamap.exe uninstall --dry-run
 ./zamap.exe uninstall
 ```
 
-跨平台纯 Go 单文件构建（CGO 禁用，产物输出到 `dist/` 且不入库）：
+跨平台纯 Go 单文件构建（CGO 禁用，自动生成 `dist/checksums.txt`，产物输出到 `dist/` 且不入库）：
 
 ```powershell
-# Windows / macOS / Linux × amd64 / arm64 六目标构建
+# Windows / macOS / Linux × amd64 / arm64 六目标构建 + dist/checksums.txt
 ./scripts/build-zamap.ps1 -Version 0.1.0
 ```
 
 ```sh
-# POSIX 环境构建
+# POSIX 环境构建 + dist/checksums.txt
 sh scripts/build-zamap.sh 0.1.0
 ```
 
-> **当前分发形态**：项目当前采用**源码分发**，尚未发布 GitHub Releases 预编译安装包或远端版本 Tag。
+> **分发与自动更新机制**：推送 `v*` Tag 时，[.github/workflows/release.yml](.github/workflows/release.yml) 会自动执行静态检查、单元测试、六平台交叉编译并生成 `checksums.txt` 发布至 GitHub Releases。客户端默认后台每 12 小时仅检查版本状态（不静默覆写二进制）；用户显式执行 `zamap update --apply` 或在 Web 工作台确认升级时，程序会强制校验证书/HTTPS 与 `checksums.txt` 的 SHA-256，并在 Windows 上采用 `.old` 备份与失败自动回滚（下次启动自动清理旧文件）。当前尚未推送首个远端 `v*` Release Tag。
 
 ---
 
@@ -151,7 +155,7 @@ git diff --check
 
 ## 维护
 
-- **分支与发布状态**：当前主开发分支与 `main` 保持同步；尚未创建远端 Tag 或 GitHub Release。版本号通过构建脚本 `-ldflags "-X main.version=..."` 注入 [cmd/zamap/main.go](cmd/zamap/main.go)。
+- **分支与发布状态**：已配置 [.github/workflows/release.yml](.github/workflows/release.yml) 支持 `v*` Tag 自动构建六平台单文件与 `checksums.txt` 并发布 GitHub Release（当前尚未推送远端 Tag）。版本号通过构建脚本 `-ldflags "-X main.version=..."` 注入 [cmd/zamap/main.go](cmd/zamap/main.go)。
 
 ```text
 Zamap

@@ -193,10 +193,24 @@
       }
     });
   }
+  function renderPlatformUpdateStatus(res) {
+    const statusEl = byID("platform-update-status");
+    const applyBtn = byID("platform-apply-update");
+    if (!statusEl) return;
+    if (!res) return;
+    if (res.update_available) {
+      statusEl.textContent = `发现新版本 ${res.latest_version}（当前 ${res.current_version || "dev"}），可点击“安装更新”校验并升级。`;
+      if (applyBtn) applyBtn.disabled = false;
+    } else {
+      statusEl.textContent = `已是最新版本（${res.current_version || "dev"}）。`;
+      if (applyBtn) applyBtn.disabled = true;
+    }
+  }
   function loadPlatformService() {
     return productRead("platform-service", "/admin/platform/status", (v) => {
       if (byID("platform-keepawake")) byID("platform-keepawake").checked = !!v.keepawake?.enabled;
       if (byID("platform-autostart")) byID("platform-autostart").checked = !!v.autostart?.enabled;
+      if (v.update_status?.result) renderPlatformUpdateStatus(v.update_status.result);
     });
   }
   function loadMemory() { return productRead("memory", "/admin/memory?q=" + encodeURIComponent(byID("memory-query").value), (v) => {
@@ -250,7 +264,23 @@
     byID("refresh-lan-btn")?.addEventListener("click", () => { void runAction(byID("refresh-lan-btn"), loadLANInfo, "刷新中…"); });
     byID("platform-keepawake")?.addEventListener("change", (e) => { const enabled = e.target.checked; void api("/admin/platform/keepawake", { method: "POST", body: { enabled } }).then(() => showNotice(enabled ? "Keep Awake 已开启。" : "Keep Awake 已关闭。")).catch((err) => { e.target.checked = !enabled; showError(err); }); });
     byID("platform-autostart")?.addEventListener("change", (e) => { const enabled = e.target.checked; void api("/admin/platform/autostart", { method: "POST", body: { enabled } }).then(() => showNotice(enabled ? "开机自启已启用。" : "开机自启已关闭。")).catch((err) => { e.target.checked = !enabled; showError(err); }); });
-    byID("platform-check-update")?.addEventListener("click", () => { void runAction(byID("platform-check-update"), async () => { const res = await request("/admin/platform/check-update"); byID("platform-update-status").textContent = res.update_available ? `发现新版本 ${res.latest_version}（当前 ${res.current_version}）` : `已是最新版本（${res.current_version || "dev"}）`; }, "检查中…"); });
+    byID("platform-check-update")?.addEventListener("click", () => { void runAction(byID("platform-check-update"), async () => { const res = await request("/admin/platform/check-update"); renderPlatformUpdateStatus(res); }, "检查中…"); });
+    byID("platform-apply-update")?.addEventListener("click", () => {
+      if (!window.confirm("确认下载、校验 SHA-256 并替换当前 Zamap 可执行文件？升级完成后需重启生效。")) return;
+      void runAction(byID("platform-apply-update"), async () => {
+        const res = await api("/admin/platform/apply-update", { method: "POST", body: { confirm: true } });
+        const statusEl = byID("platform-update-status");
+        if (res.updated) {
+          if (statusEl) statusEl.textContent = `已升级至 ${res.latest_version}（SHA-256 已校验${res.backup_path ? "，旧版本已备份" : ""}），请重启 Zamap 生效。`;
+          if (byID("platform-apply-update")) byID("platform-apply-update").disabled = true;
+          showNotice(`Zamap 已更新至 ${res.latest_version}，请重启生效。`);
+        } else {
+          if (statusEl) statusEl.textContent = `已是最新版本（${res.current_version || "dev"}）。`;
+          if (byID("platform-apply-update")) byID("platform-apply-update").disabled = true;
+          showNotice("当前已是最新版本。");
+        }
+      }, "升级中…");
+    });
     byID("platform-agent-versions")?.addEventListener("click", () => { void runAction(byID("platform-agent-versions"), () => productRead("agent-versions", "/admin/agents/versions", (v) => { const items = extractList(v, ["data"]); productList("agent-versions-list", items, (a) => `${a.agent} · ${a.installed ? "已安装 " + (a.version || "") : "未安装"} · ${a.upgrade_command || ""}`); }), "检测中…"); });
   }
 

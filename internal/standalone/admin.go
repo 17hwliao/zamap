@@ -95,7 +95,7 @@ func (s *adminService) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case r.URL.Path == "/admin/platform/status" || r.URL.Path == "/admin/platform/autostart" ||
 		r.URL.Path == "/admin/platform/keepawake" || r.URL.Path == "/admin/platform/check-update" ||
-		r.URL.Path == "/admin/agents/versions":
+		r.URL.Path == "/admin/platform/apply-update" || r.URL.Path == "/admin/agents/versions":
 		s.handlePlatformService(w, r)
 		return
 	case r.URL.Path == "/admin/lan/info":
